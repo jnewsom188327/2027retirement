@@ -2,11 +2,34 @@
 // Dry-run / paper mode is ALWAYS the default. Real orders require PB2_LIVE=1 (and kill switch off).
 const path = require("path");
 
+function envIsSet(env, key) {
+  const raw = env[key];
+  return !(raw === undefined || raw === null || String(raw).trim() === "");
+}
+
 function numEnv(env, key, fallback) {
   const raw = env[key];
   if (raw === undefined || raw === null || raw === "") return fallback;
   const n = Number(raw);
   return Number.isFinite(n) ? n : fallback;
+}
+
+function parseStrikeMode(raw) {
+  const s = String(raw == null || raw === "" ? "atm" : raw).trim().toLowerCase();
+  return s === "1otm" ? "1otm" : "atm";
+}
+
+/** Equity taper used when PB2_ALLOC_PCT is not explicitly set. */
+function taperAllocPct(equity) {
+  const eq = Number(equity);
+  if (!Number.isFinite(eq) || eq < 2500) return 0.35;
+  if (eq < 10000) return 0.25;
+  return 0.15;
+}
+
+function effectiveAllocPct(cfg, equity) {
+  if (cfg && cfg.ALLOC_PCT_EXPLICIT && Number.isFinite(cfg.ALLOC_PCT)) return cfg.ALLOC_PCT;
+  return taperAllocPct(equity);
 }
 
 function boolEnv(env, key, fallback = false) {
@@ -50,7 +73,10 @@ function loadConfig(env = process.env) {
     MAX_HOLD_MIN: numEnv(env, "PB2_MAX_HOLD_MIN", 120),
 
     // Position sizing & daily risk caps
-    ALLOC_PCT: numEnv(env, "PB2_ALLOC_PCT", 0.25),
+    // Explicit PB2_ALLOC_PCT wins; otherwise size from current equity (35% / 25% / 15%).
+    ALLOC_PCT_EXPLICIT: envIsSet(env, "PB2_ALLOC_PCT") && Number.isFinite(Number(env.PB2_ALLOC_PCT)),
+    ALLOC_PCT: envIsSet(env, "PB2_ALLOC_PCT") ? numEnv(env, "PB2_ALLOC_PCT", 0.25) : null,
+    STRIKE_MODE: parseStrikeMode(env.PB2_STRIKE_MODE),
     MAX_ORDER_USD: numEnv(env, "PB2_MAX_ORDER_USD", 2500),
     MAX_CONTRACTS: numEnv(env, "PB2_MAX_CONTRACTS", Infinity),
     MAX_CONCURRENT: 1,
@@ -119,4 +145,12 @@ function loadConfig(env = process.env) {
 
 const CONFIG = loadConfig();
 
-module.exports = { CONFIG, loadConfig, hhmmToMinAfterOpen };
+module.exports = {
+  CONFIG,
+  loadConfig,
+  hhmmToMinAfterOpen,
+  envIsSet,
+  parseStrikeMode,
+  taperAllocPct,
+  effectiveAllocPct,
+};

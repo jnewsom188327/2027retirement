@@ -1,7 +1,7 @@
 // Comprehensive zero-network mock test suite for spy0dte/pb2
 // Run: node spy0dte/pb2/test_pb2_mock.js
 const assert = require("assert");
-const { loadConfig } = require("./config");
+const { loadConfig, taperAllocPct, effectiveAllocPct } = require("./config");
 const {
   emaSeries,
   vwapSeries,
@@ -20,7 +20,7 @@ const {
 } = require("./flag");
 const { createExitState, currentStopPct, stepExit, computeConviction, fluidGiveback } = require("./exits");
 const { computeChange15m, fetchVixSnapshot } = require("./vix_feed");
-const { PB2Engine, buildOsiSymbol, roundOptionTick, validQuote, isNyseHoliday } = require("./bot");
+const { PB2Engine, buildOsiSymbol, strikeForMode, roundOptionTick, validQuote, isNyseHoliday } = require("./bot");
 
 let passed = 0;
 let failed = 0;
@@ -140,7 +140,11 @@ async function runAll() {
     const def = loadConfig({});
     assert.strictEqual(def.LIVE, false);
     assert.strictEqual(def.DRY_RUN, true);
-    assert.strictEqual(def.ALLOC_PCT, 0.25);
+    assert.strictEqual(def.ALLOC_PCT_EXPLICIT, false);
+    assert.strictEqual(def.ALLOC_PCT, null);
+    assert.strictEqual(def.STRIKE_MODE, "atm");
+    assert.strictEqual(def.MAX_ORDER_USD, 2500);
+    assert.strictEqual(def.MAX_CONCURRENT, 1);
     assert.strictEqual(def.DAILY_GAIN_LOCK_PCT, 0.25);
     assert.deepStrictEqual(def.DROP_SETUPS, ["go_dot_call", "go_dot_call_bid", "call_pane_trend"]);
 
@@ -299,7 +303,7 @@ async function runAll() {
   // 10. PB2Engine DRY-RUN safety + simulated fill/exit + +25% daily gain lock
   await test("PB2Engine DRY-RUN places 0 broker orders, simulates -8% bid, delayed BE, and +25% daily lock", async () => {
     const broker = new MockBroker();
-    const cfg = loadConfig({ PB2_LIVE: "0", PB2_PAPER_EQUITY: "1500", PB2_MAX_ORDER_USD: "2500" });
+    const cfg = loadConfig({ PB2_LIVE: "0", PB2_PAPER_EQUITY: "1500", PB2_MAX_ORDER_USD: "2500", PB2_ALLOC_PCT: "0.25" });
     const eng = new PB2Engine({ cfg, broker, day: "2026-12-18", startEquity: 1500 });
 
     const spyBars = [{ open: 600, high: 600.2, low: 599.8, close: 600.1, volume: 1000 }];
@@ -370,7 +374,7 @@ async function runAll() {
   // 11. PB2Engine LIVE mode mocked broker + 15-min resting bid auto-cancel + single-position lock + EOD flat
   await test("PB2Engine LIVE mode calls mocked Public broker, enforces 15m cancel, single-slot lock, and EOD flat", async () => {
     const broker = new MockBroker();
-    const cfg = loadConfig({ PB2_LIVE: "1", PB2_MAX_ORDER_USD: "2500" });
+    const cfg = loadConfig({ PB2_LIVE: "1", PB2_MAX_ORDER_USD: "2500", PB2_ALLOC_PCT: "0.25" });
     const eng = new PB2Engine({ cfg, broker, day: "2026-12-18", startEquity: 2000 });
     const spyBars = [{ open: 600, high: 600.2, low: 599.8, close: 600.1, volume: 1000 }];
     const sym = buildOsiSymbol("2026-12-18", "call", 600.1);
@@ -491,7 +495,7 @@ async function runAll() {
   await test("partial fills stay working until 15m cancel, then adopt filled quantity", async () => {
     const broker = new MockBroker();
     broker.autoFillSells = true;
-    const cfg = loadConfig({ PB2_LIVE: "1", PB2_MAX_ORDER_USD: "2500" });
+    const cfg = loadConfig({ PB2_LIVE: "1", PB2_MAX_ORDER_USD: "2500", PB2_ALLOC_PCT: "0.25" });
     const eng = new PB2Engine({ cfg, broker, day: "2026-12-18", startEquity: 2000 });
     const spyBars = [{ open: 600, high: 600.2, low: 599.8, close: 600.1, volume: 1000 }];
     const sym = buildOsiSymbol("2026-12-18", "call", 600.1);
@@ -517,7 +521,7 @@ async function runAll() {
 
   await test("restart reconciliation adopts a live Public position and refuses a second entry", async () => {
     const broker = new MockBroker();
-    const cfg = loadConfig({ PB2_LIVE: "1" });
+    const cfg = loadConfig({ PB2_LIVE: "1", PB2_ALLOC_PCT: "0.25" });
     const eng = new PB2Engine({ cfg, broker, day: "2026-12-18", startEquity: 2000 });
     broker.positions = [{ option_id: "SPY261218C00601000", instrument: { symbol: "SPY261218C00601000", type: "OPTION" }, quantity: 2, averagePrice: 1.90 }];
     await eng.reconcileBroker();
@@ -538,7 +542,7 @@ async function runAll() {
 
   await test("stale zero bid does not place a live exit or a $0.00 order", async () => {
     const broker = new MockBroker();
-    const cfg = loadConfig({ PB2_LIVE: "1" });
+    const cfg = loadConfig({ PB2_LIVE: "1", PB2_ALLOC_PCT: "0.25" });
     const eng = new PB2Engine({ cfg, broker, day: "2026-12-18", startEquity: 2000 });
     const spyBars = [{ open: 600, high: 600.2, low: 599.8, close: 600.1, volume: 1000 }];
     const sym = buildOsiSymbol("2026-12-18", "call", 600.1);
@@ -568,7 +572,7 @@ async function runAll() {
 
   await test("full simulated dry-run session places zero broker orders and flats at 15:25 ET", async () => {
     const broker = new MockBroker();
-    const cfg = loadConfig({ PB2_LIVE: "0", PB2_PAPER_EQUITY: "1500" });
+    const cfg = loadConfig({ PB2_LIVE: "0", PB2_PAPER_EQUITY: "1500", PB2_ALLOC_PCT: "0.25" });
     const eng = new PB2Engine({ cfg, broker, day: "2026-12-21", startEquity: 1500 });
     const spyBars = [];
     for (let i = 0; i < 40; i++) {
@@ -601,6 +605,185 @@ async function runAll() {
     assert.strictEqual(eng.position, null);
     assert.ok(eng.trades.length >= 1);
     assert.strictEqual(eng.trades[eng.trades.length - 1].decision, "EXIT_EOD");
+  });
+
+  await test("ATM OSI uses Math.round(spot) for calls and puts, including .49/.50, vs 1otm mode", () => {
+    assert.strictEqual(loadConfig({}).STRIKE_MODE, "atm");
+    assert.strictEqual(loadConfig({ PB2_STRIKE_MODE: "1otm" }).STRIKE_MODE, "1otm");
+
+    assert.strictEqual(strikeForMode("call", 600.49, "atm"), 600);
+    assert.strictEqual(strikeForMode("put", 600.49, "atm"), 600);
+    assert.strictEqual(strikeForMode("call", 600.50, "atm"), 601);
+    assert.strictEqual(strikeForMode("put", 600.50, "atm"), 601);
+
+    assert.strictEqual(buildOsiSymbol("2026-12-18", "call", 600.49, "SPY", "atm"), "SPY261218C00600000");
+    assert.strictEqual(buildOsiSymbol("2026-12-18", "put", 600.49, "SPY", "atm"), "SPY261218P00600000");
+    assert.strictEqual(buildOsiSymbol("2026-12-18", "call", 600.50, "SPY", "atm"), "SPY261218C00601000");
+    assert.strictEqual(buildOsiSymbol("2026-12-18", "put", 600.50, "SPY", "atm"), "SPY261218P00601000");
+
+    assert.strictEqual(strikeForMode("call", 600.49, "1otm"), 601);
+    assert.strictEqual(strikeForMode("put", 600.49, "1otm"), 600);
+    assert.strictEqual(strikeForMode("call", 600.50, "1otm"), 601);
+    assert.strictEqual(strikeForMode("put", 600.50, "1otm"), 600);
+    assert.strictEqual(buildOsiSymbol("2026-12-18", "call", 600.49, "SPY", "1otm"), "SPY261218C00601000");
+    assert.strictEqual(buildOsiSymbol("2026-12-18", "put", 600.49, "SPY", "1otm"), "SPY261218P00600000");
+    assert.strictEqual(buildOsiSymbol("2026-12-18", "call", 600.10, "SPY", "1otm"), "SPY261218C00601000");
+    assert.strictEqual(buildOsiSymbol("2026-12-18", "put", 600.10, "SPY", "1otm"), "SPY261218P00600000");
+  });
+
+  await test("rulebook and Pause-and-Go entries select the ATM symbol and use the ATM mark price", async () => {
+    const day = "2026-12-18";
+    const paneCall = buildOsiSymbol(day, "call", 600.10, "SPY", "1otm");
+    const atmCall = buildOsiSymbol(day, "call", 600.10, "SPY", "atm");
+    assert.strictEqual(paneCall, "SPY261218C00601000");
+    assert.strictEqual(atmCall, "SPY261218C00600000");
+
+    const marks = {
+      [paneCall]: 1.40,
+      [atmCall]: 2.00,
+    };
+    const getOptionBar = (sym) => {
+      const px = marks[sym];
+      if (!(px > 0)) return null;
+      return { open: px, high: px + 0.02, low: px - 0.02, close: px };
+    };
+
+    const cfg = loadConfig({ PB2_LIVE: "0", PB2_ALLOC_PCT: "0.25" });
+    const eng = new PB2Engine({ cfg, day, startEquity: 2000 });
+    const spyBars = [{ open: 600, high: 600.2, low: 599.8, close: 600.10, volume: 1000 }];
+    await eng.onMinuteBar({
+      min: 20,
+      etHHMM: "09:50",
+      spyBars,
+      prevClose: 600,
+      open: 600,
+      rulebookSignals: [{ side: "call", matchedSetups: ["rs_pane_call"], symbol: paneCall, markPx: 1.40 }],
+      getOptionBar,
+      getOptionSeries: (sym) => [marks[sym] || 0].filter((x) => x > 0),
+    });
+    assert.ok(eng.pendingBid, "rulebook entry should rest on the ATM contract");
+    assert.strictEqual(eng.pendingBid.symbol, atmCall);
+    assert.strictEqual(eng.pendingBid.markPx, 2.00);
+    assert.strictEqual(eng.pendingBid.limitPx, 1.84); // -8% of ATM 2.00, not pane 1.40
+    const bidEv = eng.events.find((e) => e.event === "bid_placed");
+    assert.ok(bidEv);
+    assert.strictEqual(bidEv.strikeMode, "atm");
+    assert.strictEqual(bidEv.allocPct, 0.25);
+
+    const flagBars = makeFlagBars("call");
+    const flagSpot = flagBars[flagBars.length - 1].close;
+    const paneFlag = buildOsiSymbol(day, "call", flagSpot, "SPY", "1otm");
+    const atmFlag = buildOsiSymbol(day, "call", flagSpot, "SPY", "atm");
+    assert.notStrictEqual(paneFlag, atmFlag);
+    const flagMarks = { [paneFlag]: 1.20, [atmFlag]: 1.80 };
+    const flagEng = new PB2Engine({ cfg, day, startEquity: 2000 });
+    await flagEng.onMinuteBar({
+      min: 36,
+      etHHMM: "10:06",
+      spyBars: flagBars,
+      prevClose: 600,
+      open: 600,
+      getOptionBar: (sym) => {
+        const px = flagMarks[sym];
+        if (!(px > 0)) return null;
+        return { open: px, high: px + 0.02, low: px - 0.02, close: px };
+      },
+    });
+    assert.ok(flagEng.pendingBid, "Pause-and-Go entry should rest on the ATM contract");
+    assert.strictEqual(flagEng.pendingBid.symbol, atmFlag);
+    assert.strictEqual(flagEng.pendingBid.markPx, 1.80);
+    assert.strictEqual(flagEng.pendingBid.limitPx, 1.71); // -5% of ATM 1.80
+    assert.strictEqual(flagEng.pendingBid.source, "pause_go_flag");
+
+    // With-trend chase filter must read the ATM contract's 9 EMA, not the pane strike.
+    const chaseEng = new PB2Engine({ cfg, day, startEquity: 2000 });
+    await chaseEng.onMinuteBar({
+      min: 20,
+      etHHMM: "09:50",
+      spyBars: [{ open: 600.0, high: 603.2, low: 599.9, close: 603.10, volume: 1000 }],
+      prevClose: 600,
+      open: 600,
+      vwap: 601,
+      rulebookSignals: [{
+        side: "call",
+        matchedSetups: ["rs_pane_call"],
+        symbol: buildOsiSymbol(day, "call", 603.10, "SPY", "1otm"),
+        markPx: 1.50,
+      }],
+      getOptionBar: (sym) => {
+        const atm = buildOsiSymbol(day, "call", 603.10, "SPY", "atm");
+        const px = sym === atm ? 2.10 : 1.50;
+        return { open: px, high: px, low: px, close: px };
+      },
+      getOptionSeries: (sym) => {
+        const atm = buildOsiSymbol(day, "call", 603.10, "SPY", "atm");
+        // ATM is already extended above its 9 EMA; pane series is not.
+        return sym === atm ? [1.70, 1.80, 1.90, 2.00, 2.10] : [1.60, 1.55, 1.52, 1.50, 1.50];
+      },
+    });
+    assert.strictEqual(chaseEng.pendingBid, null, "ATM chase filter should skip a with-trend call already above ATM 9 EMA");
+    assert.ok(chaseEng.events.some((e) => e.event === "filter_reject" && (e.reasons || []).includes("opt_ema9_chase")));
+  });
+
+  await test("auto-taper sizes 35%/25%/15% by equity and explicit PB2_ALLOC_PCT overrides it", async () => {
+    assert.strictEqual(taperAllocPct(800), 0.35);
+    assert.strictEqual(taperAllocPct(2499.99), 0.35);
+    assert.strictEqual(taperAllocPct(2500), 0.25);
+    assert.strictEqual(taperAllocPct(3000), 0.25);
+    assert.strictEqual(taperAllocPct(9999.99), 0.25);
+    assert.strictEqual(taperAllocPct(10000), 0.15);
+    assert.strictEqual(taperAllocPct(12000), 0.15);
+
+    const autoCfg = loadConfig({});
+    assert.strictEqual(autoCfg.ALLOC_PCT_EXPLICIT, false);
+    assert.strictEqual(effectiveAllocPct(autoCfg, 800), 0.35);
+    assert.strictEqual(effectiveAllocPct(autoCfg, 3000), 0.25);
+    assert.strictEqual(effectiveAllocPct(autoCfg, 12000), 0.15);
+
+    const overrideCfg = loadConfig({ PB2_ALLOC_PCT: "0.40" });
+    assert.strictEqual(overrideCfg.ALLOC_PCT_EXPLICIT, true);
+    assert.strictEqual(effectiveAllocPct(overrideCfg, 800), 0.40);
+    assert.strictEqual(effectiveAllocPct(overrideCfg, 3000), 0.40);
+    assert.strictEqual(effectiveAllocPct(overrideCfg, 12000), 0.40);
+
+    const limitPx = 1.00; // $100 per contract, so qty == budget dollars / 100
+    const cases = [
+      { equity: 800, alloc: 0.35, qty: 2 },     // min(280, 2500)=280 -> 2
+      { equity: 3000, alloc: 0.25, qty: 7 },    // min(750, 2500)=750 -> 7
+      { equity: 12000, alloc: 0.15, qty: 18 },  // min(1800, 2500)=1800 -> 18
+    ];
+    for (const c of cases) {
+      const eng = new PB2Engine({ cfg: autoCfg, day: "2026-12-18", startEquity: c.equity });
+      assert.strictEqual(eng.effectiveAllocPct(), c.alloc);
+      assert.strictEqual(eng.calcContracts(limitPx), c.qty);
+    }
+
+    const capped = new PB2Engine({ cfg: autoCfg, day: "2026-12-18", startEquity: 20000 });
+    assert.strictEqual(capped.effectiveAllocPct(), 0.15);
+    assert.strictEqual(capped.calcContracts(1.00), 25); // 15% of 20k = 3000, capped at MAX_ORDER_USD 2500
+
+    const pinned = new PB2Engine({ cfg: overrideCfg, day: "2026-12-18", startEquity: 800 });
+    assert.strictEqual(pinned.effectiveAllocPct(), 0.40);
+    assert.strictEqual(pinned.calcContracts(1.00), 3); // 40% of 800 = 320 -> 3
+
+    const spyBars = [{ open: 600, high: 600.2, low: 599.8, close: 600.10, volume: 1000 }];
+    const atmCall = buildOsiSymbol("2026-12-18", "call", 600.10);
+    const liveEng = new PB2Engine({ cfg: autoCfg, day: "2026-12-18", startEquity: 800 });
+    await liveEng.onMinuteBar({
+      min: 20,
+      etHHMM: "09:50",
+      spyBars,
+      prevClose: 600,
+      open: 600,
+      rulebookSignals: [{ side: "call", matchedSetups: ["rs_pane_call"], symbol: atmCall, markPx: 1.00 }],
+    });
+    assert.ok(liveEng.pendingBid);
+    // mark 1.00 -> -8% bid 0.92; 35% of 800 = 280; floor(280/92) = 3
+    assert.strictEqual(liveEng.pendingBid.limitPx, 0.92);
+    assert.strictEqual(liveEng.pendingBid.qty, 3);
+    const placed = liveEng.events.find((e) => e.event === "bid_placed");
+    assert.strictEqual(placed.allocPct, 0.35);
+    assert.strictEqual(placed.strikeMode, "atm");
   });
 
   // 12. Standalone repo self-contained module resolution (zero external dependencies)

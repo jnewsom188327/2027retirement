@@ -13,7 +13,8 @@ Clean, drop-in **Playbook 2 (Balanced All-Weather + 25% Daily Gain Lock)** bot f
 5. **Resting Bids:** Reversal entries rest at **−8% under mark** (15-min auto-cancel); Pause-and-Go flag breakouts rest at **−5% under mark** (15-min auto-cancel).
 6. **Pause-and-Go Tight Flag Breakout:** Strong trend (≥ $1.50 or ≥ 0.50% off HOD/LOD, beyond VWAP, 9 EMA, and 20 EMA), 5–12 min tight pause after a 10–25 min impulse leg (≥ $1.50 or ≥ 0.40%, ≤ 35% retracement, shrinking bar ranges), breakout bar close beyond pause high/low, 5-bar cooldown per side.
 7. **Delayed Break-Even + Fluid Profit Trail:** 100% of contracts ride (no half-sell at +10%, no +7% BE floor). Hard stop −50%, break-even armed at +10%, continuous Fluid Profit Trail armed at +15% (5% under peak when green ATR + fractal conviction is strong, tightening toward ~3% as momentum fades; never ratchets down), hard flatten at 15:25 ET (or 120-min max hold).
-8. **Risk Controls:** 25% of equity per trade capped by `PB2_MAX_ORDER_USD` (default `$2,500`), 1 position at a time, **+25% daily equity gain lock**, and `PB2_KILL_SWITCH`.
+8. **ATM execution, pane-strike signals:** `matcher.live.onBar(...)` still watches pane strikes so rulebook signals match the backtest. Default `PB2_STRIKE_MODE=atm` trades `Math.round(spot)` for calls and puts, using that contract's live mark and 9 EMA. `PB2_STRIKE_MODE=1otm` restores 1-strike OTM execution.
+9. **Risk Controls:** If `PB2_ALLOC_PCT` is unset, size from current equity: `35%` below `$2,500`, `25%` from `$2,500` to under `$10,000`, `15%` at `$10,000+`. An explicit `PB2_ALLOC_PCT` overrides the taper. Orders stay capped by `PB2_MAX_ORDER_USD` (default `$2,500`), 1 position at a time, **+25% daily equity gain lock**, and `PB2_KILL_SWITCH`.
 
 ## Drop-In Installation
 
@@ -35,7 +36,8 @@ node spy0dte/pb2/test_pb2_mock.js
 | `PB2_PUBLIC_LIVE` | Variable | No | `0` (paper) | Set to `1` ONLY when ready for scheduled live trading |
 | `PB2_KILL_SWITCH` | Variable | No | `0` | Set to `1` to immediately halt all new entries |
 | `PB2_MAX_ORDER_USD` | Variable | No | `2500` | Hard dollar cap per order |
-| `PB2_ALLOC_PCT` | Variable | No | `0.25` | Fraction of equity per trade |
+| `PB2_ALLOC_PCT` | Variable | No | auto taper | Fixed fraction of equity per trade; leave unset for `0.35` / `0.25` / `0.15` by equity |
+| `PB2_STRIKE_MODE` | Variable | No | `atm` | Trade strike mode: `atm` (closest whole strike) or `1otm` |
 | `PB2_DAILY_GAIN_LOCK_PCT` | Variable | No | `0.25` | Daily equity gain lock (+25%) |
 
 ## Monday Live Checklist

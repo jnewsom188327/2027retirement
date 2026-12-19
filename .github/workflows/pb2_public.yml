@@ -30,9 +30,16 @@ on:
         type: string
         default: "2500"
       alloc_pct:
-        description: "Fraction of equity per trade (0.25 = 25%)"
+        description: "Optional fixed fraction of equity per trade. Leave blank to auto-taper 35%/25%/15% by account equity."
         type: string
-        default: "0.25"
+        default: ""
+      strike_mode:
+        description: "Trade strike mode: atm (closest whole strike) or 1otm"
+        type: choice
+        default: "atm"
+        options:
+          - atm
+          - 1otm
 
 permissions:
   contents: write
@@ -63,7 +70,8 @@ jobs:
           PB2_LIVE: ${{ github.event_name == 'workflow_dispatch' && (github.event.inputs.live == 'true' && '1' || '0') || (vars.PB2_PUBLIC_LIVE == '1' && '1' || '0') }}
           PB2_KILL_SWITCH: ${{ vars.PB2_KILL_SWITCH || '0' }}
           PB2_MAX_ORDER_USD: ${{ github.event.inputs.max_order_usd || vars.PB2_MAX_ORDER_USD || '2500' }}
-          PB2_ALLOC_PCT: ${{ github.event.inputs.alloc_pct || vars.PB2_ALLOC_PCT || '0.25' }}
+          PB2_ALLOC_PCT: ${{ github.event.inputs.alloc_pct || vars.PB2_ALLOC_PCT }}
+          PB2_STRIKE_MODE: ${{ github.event.inputs.strike_mode || vars.PB2_STRIKE_MODE || 'atm' }}
           PB2_DAILY_GAIN_LOCK_PCT: ${{ vars.PB2_DAILY_GAIN_LOCK_PCT || '0.25' }}
           FORCE: ${{ github.event_name == 'workflow_dispatch' && 'yes' || '' }}
         run: npm start
