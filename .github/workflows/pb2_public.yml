@@ -67,6 +67,11 @@ jobs:
           PB2_DAILY_GAIN_LOCK_PCT: ${{ vars.PB2_DAILY_GAIN_LOCK_PCT || '0.25' }}
           FORCE: ${{ github.event_name == 'workflow_dispatch' && 'yes' || '' }}
         run: npm start
+      - name: Confirm dry-run default unless live is explicit
+        if: always()
+        run: |
+          echo "PB2_PUBLIC_LIVE=${{ vars.PB2_PUBLIC_LIVE }}"
+          echo "Scheduled live trading requires vars.PB2_PUBLIC_LIVE == 1. Unset stays dry-run."
       - name: Crash / cancel safety close (LIVE mode only)
         if: (failure() || cancelled()) && (github.event.inputs.mode || 'run') == 'run' && ((github.event_name == 'workflow_dispatch' && github.event.inputs.live == 'true') || (github.event_name != 'workflow_dispatch' && vars.PB2_PUBLIC_LIVE == '1'))
         env:

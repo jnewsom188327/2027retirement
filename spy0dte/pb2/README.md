@@ -12,7 +12,7 @@ Clean, drop-in **Playbook 2 (Balanced All-Weather + 25% Daily Gain Lock)** bot f
 4. **Option 9 EMA Chase Filter:** Skips with-trend entries when the option is already trading above its 9 EMA.
 5. **Resting Bids:** Reversal entries rest at **−8% under mark** (15-min auto-cancel); Pause-and-Go flag breakouts rest at **−5% under mark** (15-min auto-cancel).
 6. **Pause-and-Go Tight Flag Breakout:** Strong trend (≥ $1.50 or ≥ 0.50% off HOD/LOD, beyond VWAP, 9 EMA, and 20 EMA), 5–12 min tight pause after a 10–25 min impulse leg (≥ $1.50 or ≥ 0.40%, ≤ 35% retracement, shrinking bar ranges), breakout bar close beyond pause high/low, 5-bar cooldown per side.
-7. **Delayed Break-Even Exit:** 100% of contracts ride (no half-sell at +10%, no +7% BE floor). Hard stop −50%, break-even armed at +10%, 5% step trail armed at +15%, hard flatten at 15:25 ET (or 120-min max hold).
+7. **Delayed Break-Even + Fluid Profit Trail:** 100% of contracts ride (no half-sell at +10%, no +7% BE floor). Hard stop −50%, break-even armed at +10%, continuous Fluid Profit Trail armed at +15% (5% under peak when green ATR + fractal conviction is strong, tightening toward ~3% as momentum fades; never ratchets down), hard flatten at 15:25 ET (or 120-min max hold).
 8. **Risk Controls:** 25% of equity per trade capped by `PB2_MAX_ORDER_USD` (default `$2,500`), 1 position at a time, **+25% daily equity gain lock**, and `PB2_KILL_SWITCH`.
 
 ## Drop-In Installation
@@ -37,6 +37,14 @@ node spy0dte/pb2/test_pb2_mock.js
 | `PB2_MAX_ORDER_USD` | Variable | No | `2500` | Hard dollar cap per order |
 | `PB2_ALLOC_PCT` | Variable | No | `0.25` | Fraction of equity per trade |
 | `PB2_DAILY_GAIN_LOCK_PCT` | Variable | No | `0.25` | Daily equity gain lock (+25%) |
+
+## Monday Live Checklist
+
+1. Run `npm test` and confirm every mock case passes.
+2. Keep `PB2_LIVE=0` / `PB2_PUBLIC_LIVE` unset until check-mode and a paper session succeed.
+3. Confirm restart recovery: an open Public SPY option position is adopted, and a second entry is blocked.
+4. Confirm `15:25 ET` flatten and the workflow crash-close step.
+5. Enable live only after the account, buying power, and kill-switch settings are verified.
 
 ## Paper-Testing First on GitHub Actions
 

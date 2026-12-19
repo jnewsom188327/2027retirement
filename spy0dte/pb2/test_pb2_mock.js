@@ -18,9 +18,9 @@ const {
   detectPauseGoFlagAtBar,
   scanPauseGoFlags,
 } = require("./flag");
-const { createExitState, currentStopPct, stepExit } = require("./exits");
+const { createExitState, currentStopPct, stepExit, computeConviction, fluidGiveback } = require("./exits");
 const { computeChange15m, fetchVixSnapshot } = require("./vix_feed");
-const { PB2Engine, buildOsiSymbol } = require("./bot");
+const { PB2Engine, buildOsiSymbol, roundOptionTick, validQuote, isNyseHoliday } = require("./bot");
 
 let passed = 0;
 let failed = 0;
@@ -96,12 +96,19 @@ class MockBroker {
     this.cancelled = [];
     this.orderStatus = {};
     this.bids = {};
+    this.positions = [];
+    this.openOrders = [];
     this.seq = 1;
+    this.autoFillSells = true;
   }
   async place(o) {
     const id = `MOCK-ORD-${this.seq++}`;
     this.placed.push({ id, ...o });
-    this.orderStatus[id] = { status: "NEW", filledQuantity: "0", averagePrice: "0" };
+    if (this.autoFillSells && o.side === "SELL") {
+      this.orderStatus[id] = { status: "FILLED", filledQuantity: String(o.qty), averagePrice: String(o.limit) };
+    } else {
+      this.orderStatus[id] = { status: "NEW", filledQuantity: "0", averagePrice: "0" };
+    }
     return id;
   }
   async order(id) {
@@ -109,11 +116,19 @@ class MockBroker {
   }
   async cancel(id) {
     this.cancelled.push(id);
-    this.orderStatus[id] = { status: "CANCELLED", filledQuantity: "0", averagePrice: "0" };
+    const prev = this.orderStatus[id] || { status: "NEW", filledQuantity: "0", averagePrice: "0" };
+    if (prev.status === "FILLED" || Number(prev.filledQuantity) > 0) return prev;
+    this.orderStatus[id] = { status: "CANCELLED", filledQuantity: prev.filledQuantity || "0", averagePrice: prev.averagePrice || "0" };
     return this.orderStatus[id];
   }
   async optionBid(sym) {
     return this.bids[sym] || { bid: 2.0, ask: 2.05 };
+  }
+  async openOptionPositions() {
+    return this.positions;
+  }
+  async openOptionOrders() {
+    return this.openOrders;
   }
 }
 
@@ -227,41 +242,38 @@ async function runAll() {
     assert.strictEqual(scanned[0].barIdx, 36);
   });
 
-  // 8. Delayed Break-Even Exit State Machine
-  await test("Delayed BE: hard stop -50%, BE arms at +10% (not +7%), 5% step trail arms at +15%, EOD 15:25", () => {
-    // Case A: +8% does NOT arm BE (no +7% BE floor), then -50% SL triggers
+  // 8. Delayed Break-Even + Fluid Profit Trail
+  await test("Delayed BE + Fluid Profit Trail: -50% SL, +10% BE, +15% continuous trail, EOD 15:25", () => {
     const sA = createExitState({ entryPx: 2.00, entryMin: 20 });
-    let r = stepExit(sA, { high: 2.16, low: 1.90, close: 2.05, min: 21, etHHMM: "09:51" });
+    let r = stepExit(sA, { open: 2.00, high: 2.16, low: 1.90, close: 2.05, min: 21, etHHMM: "09:51" });
     assert.strictEqual(r.decision, "HOLD");
     assert.strictEqual(sA.beArmed, false);
-    r = stepExit(sA, { high: 1.50, low: 0.98, close: 1.00, min: 22, etHHMM: "09:52" });
+    r = stepExit(sA, { open: 1.50, high: 1.50, low: 0.98, close: 1.00, min: 22, etHHMM: "09:52" });
     assert.strictEqual(r.decision, "EXIT_SL");
     assert.strictEqual(r.exitPx, 1.00);
 
-    // Case B: +11% arms BE, drop to 2.00 exits EXIT_BE
     const sB = createExitState({ entryPx: 2.00, entryMin: 20 });
-    r = stepExit(sB, { high: 2.22, low: 2.02, close: 2.18, min: 21, etHHMM: "09:51" });
+    r = stepExit(sB, { open: 2.10, high: 2.22, low: 2.02, close: 2.18, min: 21, etHHMM: "09:51" });
     assert.strictEqual(r.decision, "HOLD");
     assert.strictEqual(sB.beArmed, true);
     assert.strictEqual(sB.trailArmed, false);
     assert.strictEqual(currentStopPct(sB), 0.0);
-    r = stepExit(sB, { high: 2.15, low: 1.99, close: 2.00, min: 22, etHHMM: "09:52" });
+    r = stepExit(sB, { open: 2.10, high: 2.15, low: 1.99, close: 2.00, min: 22, etHHMM: "09:52" });
     assert.strictEqual(r.decision, "EXIT_BE");
     assert.strictEqual(r.exitPx, 2.00);
 
-    // Case C: +22% arms 5% step trail -> lock = (5*floor(22/5)-5)% = +15% -> drop below +15% exits EXIT_TRAIL
     const sC = createExitState({ entryPx: 2.00, entryMin: 20 });
-    r = stepExit(sC, { high: 2.44, low: 2.10, close: 2.40, min: 21, etHHMM: "09:51" });
+    r = stepExit(sC, { open: 2.20, high: 2.44, low: 2.10, close: 2.40, min: 21, etHHMM: "09:51" });
     assert.strictEqual(r.decision, "HOLD");
     assert.strictEqual(sC.trailArmed, true);
-    assert.strictEqual(currentStopPct(sC), 0.15);
-    r = stepExit(sC, { high: 2.38, low: 2.29, close: 2.30, min: 22, etHHMM: "09:52" });
+    // Fewer than 2 closed bars → conv fallback 0.3 → gb 5% → floor = 22% - 5% = 17%
+    assert.ok(Math.abs(currentStopPct(sC) - 0.17) < 1e-6, `expected 17% fluid floor, got ${currentStopPct(sC)}`);
+    r = stepExit(sC, { open: 2.38, high: 2.38, low: 2.33, close: 2.34, min: 22, etHHMM: "09:52" });
     assert.strictEqual(r.decision, "EXIT_TRAIL");
-    assert.strictEqual(r.exitPx, 2.30);
+    assert.strictEqual(r.exitPx, 2.34);
 
-    // Case D: EOD flatten at 15:25 ET
     const sD = createExitState({ entryPx: 2.00, entryMin: 340 });
-    r = stepExit(sD, { high: 2.05, low: 1.95, close: 2.04, min: 355, etHHMM: "15:25" });
+    r = stepExit(sD, { open: 2.00, high: 2.05, low: 1.95, close: 2.04, min: 355, etHHMM: "15:25" });
     assert.strictEqual(r.decision, "EXIT_EOD");
     assert.strictEqual(r.exitPx, 2.04);
   });
@@ -320,7 +332,7 @@ async function runAll() {
     assert.ok(eng.position);
     assert.strictEqual(eng.position.entryPx, 1.66);
 
-    // Minute 22: huge +130% pop (high 3.85) -> arms trail at +125% lock (+125% of 332 = +415 > +25% of 1500 = +375!)
+    // Minute 22: huge pop (high 3.85) arms the Fluid Profit Trail (~5% under HWM)
     await eng.onMinuteBar({
       min: 22,
       etHHMM: "09:52",
@@ -329,7 +341,7 @@ async function runAll() {
     });
     assert.strictEqual(eng.position.trailArmed, true);
 
-    // Minute 23: pulls back below +125% lock (3.735) -> exits EXIT_TRAIL, triggers +25% daily gain lock!
+    // Minute 23: pullback through the continuous trail floor exits EXIT_TRAIL and can lock +25%
     await eng.onMinuteBar({
       min: 23,
       etHHMM: "09:53",
@@ -421,6 +433,175 @@ async function runAll() {
     assert.strictEqual(eng.trades[0].decision, "EXIT_EOD");
   });
 
+
+  await test("Fluid Profit Trail: strong green ATR keeps ~5% giveback, fading momentum tightens, never ratchets down, BE floor 0%", () => {
+    const green = [];
+    for (let i = 0; i < 6; i++) {
+      green.push({ open: 2.00 + i * 0.04, high: 2.08 + i * 0.04, low: 1.99 + i * 0.04, close: 2.07 + i * 0.04 });
+    }
+    const g = computeConviction(green);
+    assert.ok(g.conv >= 0.3, `strong green conv should stay >= 0.3, got ${g.conv}`);
+    assert.ok(Math.abs(fluidGiveback(g.conv) - 0.05) < 1e-9);
+
+    const fade = [
+      { open: 2.40, high: 2.42, low: 2.30, close: 2.32 },
+      { open: 2.32, high: 2.33, low: 2.20, close: 2.22 },
+      { open: 2.22, high: 2.23, low: 2.10, close: 2.12 },
+      { open: 2.12, high: 2.13, low: 2.00, close: 2.02 },
+      { open: 2.02, high: 2.03, low: 1.92, close: 1.94 },
+    ];
+    const f = computeConviction(fade);
+    assert.ok(f.conv < 0.3, `fading conv should drop below 0.3, got ${f.conv}`);
+    const gbFade = fluidGiveback(f.conv);
+    assert.ok(gbFade < 0.05 && gbFade >= 0.02, `fade gb should tighten toward 3%, got ${gbFade}`);
+    assert.ok(gbFade <= 0.031, `full fade should sit near 3%, got ${gbFade}`);
+
+    const fallback = computeConviction([{ open: 2, high: 2.1, low: 1.9, close: 2.05 }]);
+    assert.strictEqual(fallback.conv, 0.3);
+    assert.strictEqual(fluidGiveback(0.3), 0.05);
+
+    const s = createExitState({ entryPx: 2.00, entryMin: 20 });
+    stepExit(s, { open: 2.20, high: 2.40, low: 2.18, close: 2.38, min: 21, etHHMM: "09:51" });
+    assert.strictEqual(s.trailArmed, true);
+    const floor1 = currentStopPct(s);
+    // Another green push raises HWM and may raise the floor
+    stepExit(s, { open: 2.38, high: 2.50, low: 2.36, close: 2.48, min: 22, etHHMM: "09:52" });
+    const floor2 = currentStopPct(s);
+    assert.ok(floor2 >= floor1, "trail must never ratchet down");
+    // Fading red bars can tighten gb, but floor still cannot fall
+    stepExit(s, { open: 2.47, high: 2.48, low: 2.40, close: 2.41, min: 23, etHHMM: "09:53" });
+    const floor3 = currentStopPct(s);
+    assert.ok(floor3 >= floor2, "trail must never ratchet down after fade");
+    assert.ok(floor3 >= 0.0, "trail floor cannot go below BE 0%");
+  });
+
+  await test("tick rounding uses pennies under $3 and nickels at $3+, and stale quotes are rejected", () => {
+    assert.strictEqual(roundOptionTick(1.656), 1.66);
+    assert.strictEqual(roundOptionTick(3.12), 3.10);
+    assert.strictEqual(roundOptionTick(3.13), 3.15);
+    assert.strictEqual(roundOptionTick(0), null);
+    assert.strictEqual(roundOptionTick(-1), null);
+    assert.strictEqual(validQuote({ bid: 0, ask: 0 }), null);
+    assert.strictEqual(validQuote({ bid: 2.10, ask: 2.00 }), null);
+    assert.ok(validQuote({ bid: 1.80, ask: 1.85 }));
+    assert.strictEqual(isNyseHoliday("2026-12-25"), true);
+    assert.strictEqual(isNyseHoliday("2026-12-21"), false);
+  });
+
+  await test("partial fills stay working until 15m cancel, then adopt filled quantity", async () => {
+    const broker = new MockBroker();
+    broker.autoFillSells = true;
+    const cfg = loadConfig({ PB2_LIVE: "1", PB2_MAX_ORDER_USD: "2500" });
+    const eng = new PB2Engine({ cfg, broker, day: "2026-12-18", startEquity: 2000 });
+    const spyBars = [{ open: 600, high: 600.2, low: 599.8, close: 600.1, volume: 1000 }];
+    const sym = buildOsiSymbol("2026-12-18", "call", 600.1);
+    await eng.onMinuteBar({
+      min: 30,
+      etHHMM: "10:00",
+      spyBars,
+      prevClose: 600,
+      open: 600,
+      rulebookSignals: [{ side: "call", matchedSetups: ["rs_pane_call"], symbol: sym, markPx: 2.00 }],
+    });
+    const id = eng.pendingBid.orderId;
+    broker.orderStatus[id] = { status: "PARTIALLY_FILLED", filledQuantity: "1", averagePrice: "1.84" };
+    await eng.onMinuteBar({ min: 35, etHHMM: "10:05", spyBars });
+    assert.ok(eng.pendingBid, "partial fill must keep the resting bid working");
+    assert.strictEqual(eng.position, null);
+    await eng.onMinuteBar({ min: 45, etHHMM: "10:15", spyBars });
+    assert.strictEqual(eng.pendingBid, null);
+    assert.ok(eng.position);
+    assert.strictEqual(eng.position.qty, 1);
+    assert.strictEqual(broker.cancelled.length, 1);
+  });
+
+  await test("restart reconciliation adopts a live Public position and refuses a second entry", async () => {
+    const broker = new MockBroker();
+    const cfg = loadConfig({ PB2_LIVE: "1" });
+    const eng = new PB2Engine({ cfg, broker, day: "2026-12-18", startEquity: 2000 });
+    broker.positions = [{ option_id: "SPY261218C00601000", instrument: { symbol: "SPY261218C00601000", type: "OPTION" }, quantity: 2, averagePrice: 1.90 }];
+    await eng.reconcileBroker();
+    assert.ok(eng.position);
+    assert.strictEqual(eng.position.symbol, "SPY261218C00601000");
+    assert.strictEqual(eng.position.qty, 2);
+    const spyBars = [{ open: 600, high: 600.2, low: 599.8, close: 600.1, volume: 1000 }];
+    await eng.onMinuteBar({
+      min: 40,
+      etHHMM: "10:10",
+      spyBars,
+      prevClose: 600,
+      open: 600,
+      rulebookSignals: [{ side: "call", matchedSetups: ["rs_pane_call"], symbol: "SPY261218C00601000", markPx: 2.00 }],
+    });
+    assert.strictEqual(broker.placed.length, 0, "open reconciled position must block a new bid");
+  });
+
+  await test("stale zero bid does not place a live exit or a $0.00 order", async () => {
+    const broker = new MockBroker();
+    const cfg = loadConfig({ PB2_LIVE: "1" });
+    const eng = new PB2Engine({ cfg, broker, day: "2026-12-18", startEquity: 2000 });
+    const spyBars = [{ open: 600, high: 600.2, low: 599.8, close: 600.1, volume: 1000 }];
+    const sym = buildOsiSymbol("2026-12-18", "call", 600.1);
+    await eng.onMinuteBar({
+      min: 30,
+      etHHMM: "10:00",
+      spyBars,
+      prevClose: 600,
+      open: 600,
+      rulebookSignals: [{ side: "call", matchedSetups: ["rs_pane_call"], symbol: sym, markPx: 2.00 }],
+    });
+    broker.orderStatus[eng.pendingBid.orderId] = { status: "FILLED", filledQuantity: "2", averagePrice: "1.84" };
+    await eng.onMinuteBar({ min: 31, etHHMM: "10:01", spyBars });
+    assert.ok(eng.position);
+    broker.bids[sym] = { bid: 0, ask: 0 };
+    broker.autoFillSells = false;
+    await eng.onMinuteBar({
+      min: 32,
+      etHHMM: "10:02",
+      spyBars,
+      getOptionBar: () => ({ open: 1.00, high: 1.00, low: 0.90, close: 0.91 }),
+    });
+    assert.ok(eng.position, "stale quote must leave the position monitored");
+    assert.strictEqual(broker.placed.filter((o) => o.side === "SELL" && !(o.limit > 0)).length, 0);
+    assert.strictEqual(broker.placed.filter((o) => o.side === "SELL").length, 0);
+  });
+
+  await test("full simulated dry-run session places zero broker orders and flats at 15:25 ET", async () => {
+    const broker = new MockBroker();
+    const cfg = loadConfig({ PB2_LIVE: "0", PB2_PAPER_EQUITY: "1500" });
+    const eng = new PB2Engine({ cfg, broker, day: "2026-12-21", startEquity: 1500 });
+    const spyBars = [];
+    for (let i = 0; i < 40; i++) {
+      spyBars.push({ open: 600 + i * 0.02, high: 600.1 + i * 0.02, low: 599.9 + i * 0.02, close: 600.05 + i * 0.02, volume: 1000 });
+    }
+    const sym = buildOsiSymbol("2026-12-21", "put", spyBars[spyBars.length - 1].close);
+    for (let min = 15; min <= 50; min++) {
+      const hh = 9 + Math.floor((30 + min) / 60);
+      const mm = (30 + min) % 60;
+      const etHHMM = `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+      await eng.onMinuteBar({
+        min,
+        etHHMM,
+        spyBars: spyBars.slice(0, Math.max(1, min - 10)),
+        prevClose: 599.5,
+        open: 600,
+        vix1dChg15: -0.40,
+        rulebookSignals: min === 20 ? [{ side: "put", matchedSetups: ["dot_put_runfg"], symbol: sym, markPx: 1.80 }] : [],
+        getOptionBar: () => ({ open: 1.78, high: 1.82, low: min === 21 ? 1.60 : 1.70, close: 1.76 }),
+      });
+    }
+    await eng.onMinuteBar({
+      min: 355,
+      etHHMM: "15:25",
+      spyBars,
+      getOptionBar: () => ({ open: 1.70, high: 1.72, low: 1.68, close: 1.70 }),
+    });
+    assert.strictEqual(broker.placed.length, 0, "dry-run session must place 0 broker orders");
+    assert.strictEqual(eng.pendingBid, null);
+    assert.strictEqual(eng.position, null);
+    assert.ok(eng.trades.length >= 1);
+    assert.strictEqual(eng.trades[eng.trades.length - 1].decision, "EXIT_EOD");
+  });
 
   // 12. Standalone repo self-contained module resolution (zero external dependencies)
   await test("standalone repo bundles public, public_broker, safety, core/marks, and 38-setup vibe rulebook", () => {

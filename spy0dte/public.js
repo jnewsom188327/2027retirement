@@ -115,8 +115,17 @@ class PublicAPI {
       quantity: String(qty),
       openCloseIndicator: openClose,
     };
-    if (limit != null) body.limitPrice = limit.toFixed(2);
-    if (stop != null) body.stopPrice = stop.toFixed(2);
+    if (limit != null) {
+      const px = Number(limit);
+      if (!Number.isFinite(px) || px <= 0) throw new Error(`refusing non-positive limit price ${limit}`);
+      body.limitPrice = px.toFixed(2);
+    }
+    if (stop != null) {
+      const px = Number(stop);
+      if (!Number.isFinite(px) || px <= 0) throw new Error(`refusing non-positive stop price ${stop}`);
+      body.stopPrice = px.toFixed(2);
+    }
+    if (!qty || Number(qty) < 1) throw new Error(`refusing order qty ${qty}`);
     return body;
   }
   async preflight(o) {

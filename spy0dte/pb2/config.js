@@ -66,12 +66,16 @@ function loadConfig(env = process.env) {
     FLAG_BID_OFFSET: numEnv(env, "PB2_FLAG_BID_OFFSET", 0.05), // -5% under mark
     FLAG_BID_WAIT_MIN: numEnv(env, "PB2_FLAG_BID_WAIT_MIN", 15),
 
-    // Delayed Break-Even Exit (100% riding, no half-sell at +10%, no +7% BE floor)
+    // Delayed Break-Even + Fluid Profit Trail (100% riding, no half-sell at +10%, no +7% BE floor)
     DELAYED_BE: {
       sl: numEnv(env, "PB2_SL_PCT", 0.50),
       beArm: numEnv(env, "PB2_BE_ARM_PCT", 0.10),
       trailArm: numEnv(env, "PB2_TRAIL_ARM_PCT", 0.15),
-      trailStep: numEnv(env, "PB2_TRAIL_STEP_PCT", 0.05),
+      trailGb: numEnv(env, "PB2_TRAIL_GB", 0.05),
+      trailTighten: numEnv(env, "PB2_TRAIL_TIGHTEN", 0.02),
+      trailGbMin: numEnv(env, "PB2_TRAIL_GB_MIN", 0.02),
+      convFallback: numEnv(env, "PB2_TRAIL_CONV_FALLBACK", 0.3),
+      atrFallback: numEnv(env, "PB2_TRAIL_ATR_FALLBACK", 0.05),
     },
 
     // VIX1D / VIX put filter (15-min change)

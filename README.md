@@ -25,7 +25,7 @@ PUBLIC_API_SECRET=... npm start
 - **Option 9 EMA Chase Filter:** Skips with-trend entries when the option is already above its 9 EMA.
 - **Pause-and-Go Tight Flag Breakout:** Strong trend (`>= $1.50` or `>= 0.50%` off HOD/LOD, beyond VWAP/9 EMA/20 EMA), 5–12 min tight pause after a 10–25 min impulse leg (`>= $1.50` or `>= 0.40%`, `<= 35%` retrace, shrinking bar ranges), breakout bar close beyond pause high/low, 5-bar cooldown.
 - **Resting Limit Bids:** Reversals rest at **−8% under mark** (15-min auto-cancel); Pause-and-Go breakouts rest at **−5% under mark** (15-min auto-cancel).
-- **Delayed Break-Even Exit:** 100% riding (no half-sell at +10%, no +7% BE floor). Hard stop `-50%`, BE armed at `+10%`, 5% step trail armed at `+15%`, EOD flat at `15:25 ET` (or 120-min max hold).
+- **Delayed Break-Even + Fluid Profit Trail:** 100% riding (no half-sell at +10%, no +7% BE floor). Hard stop `-50%`, BE armed at `+10%`, continuous Fluid Profit Trail armed at `+15%` (5% under the high-water mark when green option ATR + fractal conviction is strong, tightening smoothly toward ~3% as momentum fades; never ratchets down; floor stays at or above 0%), EOD flat at `15:25 ET` (or 120-min max hold).
 - **Risk Controls:** 25% of equity per trade capped by `PB2_MAX_ORDER_USD` (default `$2,500`), 1 position at a time, **+25% daily equity gain lock**, and `PB2_KILL_SWITCH`.
 
 ## GitHub Actions Setup (New Repository)
@@ -43,6 +43,17 @@ PUBLIC_API_SECRET=... npm start
 4. Go to **Actions → SPY 0DTE PB2 Bot (Public.com) → Run workflow**:
    - First run `mode: check`, `live: false` to confirm auth + VIX feed + rulebook.
    - Then forward paper-test with `mode: run`, `live: false`.
+
+## Monday Live Checklist
+
+Leave `PB2_PUBLIC_LIVE` unset until every item is true:
+
+1. `npm test` is green, including Fluid Profit Trail, partial-fill, stale-quote, restart, and dry-run session cases.
+2. `PUBLIC_API_SECRET` and `PUBLIC_ACCOUNT_ID` are set; no secrets are committed.
+3. First Actions run is `mode: check`, `live: false`.
+4. Confirm the bot is the only live SPY options bot on that Public margin account.
+5. Confirm `PB2_MAX_ORDER_USD=2500`, `PB2_KILL_SWITCH` is off only if you intend to trade, and dry-run remains the default until you explicitly set live.
+6. Watch the first live session through the `15:25 ET` flatten and the crash-close safety step.
 
 ## Margin Account Warning
 

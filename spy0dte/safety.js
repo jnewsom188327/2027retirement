@@ -6,7 +6,7 @@ const path = require("path");
 const { PublicAPI, sleep } = require("./public");
 
 const r2 = (x) => Math.round(x * 100) / 100;
-const OPEN = ["NEW", "PARTIALLY_FILLED", "PENDING_REPLACE", "PENDING_NEW", "QUEUED"];
+const OPEN = ["NEW", "PARTIALLY_FILLED", "PENDING_REPLACE", "PENDING_NEW", "PENDING_CANCEL", "ACCEPTED", "QUEUED"];
 
 function etNow() {
   const p = Object.fromEntries(
@@ -69,12 +69,12 @@ async function main() {
       for (let tries = 0; tries < 8 && left > 0; tries++) {
         const q = (await api.quotes([sym], "OPTION"))[sym];
         const px = q ? (side === "SELL" ? +q.bid : +q.ask) : 0;
-        if (!(px > 0)) {
+        if (!(px > 0) || !Number.isFinite(px)) {
           log("no_price", { sym, side, note: side === "SELL" ? "no bid" : "no ask" });
           await sleep(5000);
           continue;
         }
-        const limit = r2(px);
+        const limit = Math.max(0.01, r2(px));
         const id = await api.place({ symbol: sym, side, type: "LIMIT", qty: left, limit, openClose: "CLOSE" });
         log("order_close", { sym, side, qty: left, limit });
         await sleep(5000);

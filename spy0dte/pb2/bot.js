@@ -1,16 +1,31 @@
-// PB2 Public.com 0DTE Bot (Playbook 2: Balanced All-Weather + 25% Daily Gain Lock)
-// Drop-in module for jnewsom188327/stoch-bot (reuses spy0dte/public.js, public_broker.js, vibe/core.js, vibe/live.js).
+// PB2 Public.com 0DTE Bot (Playbook 2: Balanced All-Weather + 25% Daily Gain Lock + Fluid Profit Trail)
 // Safety default: DRY-RUN / PAPER mode (PB2_LIVE=0). Real orders require explicit PB2_LIVE=1 and PB2_KILL_SWITCH!=1.
 const fs = require("fs");
 const path = require("path");
 const { loadConfig } = require("./config");
 const { emaSeries, evaluateReversalFilters, isOptionSweetSpot } = require("./filters");
 const { computeSpyIndicators, detectPauseGoFlagAtBar } = require("./flag");
-const { createExitState, stepExit } = require("./exits");
+const { createExitState, stepExit, pushClosedOptionBar } = require("./exits");
 const { fetchVixSnapshot } = require("./vix_feed");
+
+const NYSE_HOLIDAYS = new Set([
+  "2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25",
+  "2026-06-19", "2026-07-03", "2026-09-07", "2026-11-26", "2026-12-25",
+  "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31",
+  "2027-06-18", "2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24",
+]);
+const NYSE_EARLY_CLOSE = new Set(["2026-11-27", "2026-12-24", "2027-11-26"]);
 
 function round2(n) {
   return Math.max(0.01, Math.round(n * 100) / 100);
+}
+
+/** Penny ticks under $3, nickel ticks at $3+. Returns null for non-positive / non-finite prices. */
+function roundOptionTick(n) {
+  const px = Number(n);
+  if (!Number.isFinite(px) || px <= 0) return null;
+  if (px >= 3) return Number((Math.max(0.05, Math.round(px / 0.05) * 0.05)).toFixed(2));
+  return Number(Math.max(0.01, Math.round(px * 100) / 100).toFixed(2));
 }
 
 function etNow(date = new Date()) {
@@ -37,6 +52,47 @@ function etNow(date = new Date()) {
   };
 }
 
+function isWeekend(weekday) {
+  return weekday === "Sat" || weekday === "Sun";
+}
+
+function isNyseHoliday(day) {
+  return NYSE_HOLIDAYS.has(day);
+}
+
+function sessionFlatMin(day, cfg) {
+  if (NYSE_EARLY_CLOSE.has(day)) return 12 * 60 + 25 - (9 * 60 + 30); // 12:25 ET
+  return cfg.FLAT_MIN;
+}
+
+function sessionFlatEt(day, cfg) {
+  return NYSE_EARLY_CLOSE.has(day) ? "12:25" : cfg.FLAT_ET;
+}
+
+function validQuote(q) {
+  if (!q) return null;
+  const bid = Number(q.bid);
+  const ask = Number(q.ask);
+  const last = Number(q.last ?? q.close ?? q.mark);
+  const bidOk = Number.isFinite(bid) && bid > 0;
+  const askOk = Number.isFinite(ask) && ask > 0;
+  if (bidOk && askOk && ask < bid) return null;
+  if (bidOk && askOk && ask - bid > Math.max(0.50, bid * 0.50)) return null;
+  const mid = bidOk && askOk ? (bid + ask) / 2 : bidOk ? bid : askOk ? ask : Number.isFinite(last) && last > 0 ? last : null;
+  if (!(mid > 0)) return null;
+  return { bid: bidOk ? bid : mid, ask: askOk ? ask : mid, last: Number.isFinite(last) && last > 0 ? last : mid, mid };
+}
+
+function publicBarToOhlc(b) {
+  if (!b) return null;
+  const open = Number(b.open);
+  const high = Number(b.high);
+  const low = Number(b.low);
+  const close = Number(b.close);
+  if (![open, high, low, close].every(Number.isFinite) || close <= 0) return null;
+  return { open, high, low, close, volume: Number(b.volume || 0), timestamp: b.timestamp };
+}
+
 /**
  * 1-strike OTM 0DTE OSI symbol (matches spy0dte/marks.js contractFor & tlib.py pick 1otm).
  * Call: first whole strike > spot; Put: first whole strike < spot.
@@ -53,6 +109,11 @@ function buildOsiSymbol(day, side, spot, root = "SPY") {
   return `${root}${yymmdd}${cp}${String(Math.round(strike * 1000)).padStart(8, "0")}`;
 }
 
+function filledQty(ord) {
+  const n = Math.round(Number(ord && (ord.filledQuantity ?? ord.filled_quantity) || 0));
+  return Number.isFinite(n) ? Math.max(0, n) : 0;
+}
+
 class PB2Engine {
   constructor({ cfg = loadConfig(), broker = null, log = () => {}, day = etNow().day, startEquity = null } = {}) {
     this.cfg = cfg;
@@ -64,9 +125,11 @@ class PB2Engine {
     this.dailyLocked = false;
     this.pendingBid = null;
     this.position = null;
+    this.exitOrder = null;
     this.lastFlagBar = { call: -99, put: -99 };
     this.trades = [];
     this.events = [];
+    this.optSeries = {};
   }
 
   emit(event, data = {}) {
@@ -79,6 +142,7 @@ class PB2Engine {
   calcContracts(limitPx) {
     if (!Number.isFinite(limitPx) || limitPx <= 0) return 0;
     const budget = Math.min(this.equity * this.cfg.ALLOC_PCT, this.cfg.MAX_ORDER_USD);
+    if (!(budget > 0)) return 0;
     const raw = Math.floor(budget / (limitPx * 100));
     const cap = Number.isFinite(this.cfg.MAX_CONTRACTS) ? this.cfg.MAX_CONTRACTS : Infinity;
     return Math.max(0, Math.min(raw, cap));
@@ -89,10 +153,25 @@ class PB2Engine {
     if (this.dailyLocked) return { ok: false, why: "daily_gain_lock" };
     if (this.position) return { ok: false, why: "position_open" };
     if (this.pendingBid) return { ok: false, why: "pending_bid_open" };
+    if (this.exitOrder) return { ok: false, why: "exit_order_open" };
     if (minAfterOpen < this.cfg.ENTRY_START_MIN || minAfterOpen > this.cfg.ENTRY_END_MIN) {
       return { ok: false, why: "outside_entry_window" };
     }
     return { ok: true, why: null };
+  }
+
+  rememberOptionBar(symbol, bar, min) {
+    if (!symbol || !bar) return;
+    const row = { ...bar, min };
+    if (!this.optSeries[symbol]) this.optSeries[symbol] = [];
+    const series = this.optSeries[symbol];
+    const last = series[series.length - 1];
+    if (last && last.min === min) series[series.length - 1] = row;
+    else series.push(row);
+    if (series.length > 400) this.optSeries[symbol] = series.slice(-400);
+    if (this.position && this.position.symbol === symbol) {
+      pushClosedOptionBar(this.position, row);
+    }
   }
 
   async placeRestingBid(sig) {
@@ -110,7 +189,11 @@ class PB2Engine {
 
     const offset = sig.source === "pause_go_flag" ? this.cfg.FLAG_BID_OFFSET : this.cfg.REV_BID_OFFSET;
     const waitMin = sig.source === "pause_go_flag" ? this.cfg.FLAG_BID_WAIT_MIN : this.cfg.REV_BID_WAIT_MIN;
-    const limitPx = round2(markPx * (1.0 - offset));
+    const limitPx = roundOptionTick(markPx * (1.0 - offset));
+    if (!(limitPx > 0) || limitPx >= markPx) {
+      this.emit("signal_skip", { source: sig.source, side: sig.side, setup: sig.setup, why: "bad_limit", markPx, limitPx });
+      return null;
+    }
     const qty = this.calcContracts(limitPx);
 
     if (qty < 1) {
@@ -123,6 +206,28 @@ class PB2Engine {
         limitPx,
       });
       return null;
+    }
+
+    if (this.cfg.LIVE && this.broker) {
+      try {
+        if (typeof this.broker.openOptionOrders === "function") {
+          const open = await this.broker.openOptionOrders();
+          if (open && open.length) {
+            this.emit("signal_skip", { source: sig.source, side: sig.side, setup: sig.setup, why: "broker_open_orders", open: open.length });
+            return null;
+          }
+        }
+        if (typeof this.broker.openOptionPositions === "function") {
+          const pos = await this.broker.openOptionPositions();
+          if (pos && pos.length) {
+            this.emit("signal_skip", { source: sig.source, side: sig.side, setup: sig.setup, why: "broker_open_position" });
+            return null;
+          }
+        }
+      } catch (err) {
+        this.emit("signal_skip", { source: sig.source, side: sig.side, setup: sig.setup, why: "broker_precheck_failed", err: String(err.message || err) });
+        return null;
+      }
     }
 
     let orderId = `PAPER-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
@@ -145,6 +250,7 @@ class PB2Engine {
       source: sig.source,
       setup: sig.setup,
       qty,
+      filledQty: 0,
       markPx,
       limitPx,
       placedMin: sig.min,
@@ -169,41 +275,69 @@ class PB2Engine {
   }
 
   async cancelPendingBid(reason) {
-    if (!this.pendingBid) return;
+    if (!this.pendingBid) return null;
     const b = this.pendingBid;
+    let confirmed = { status: "CANCELLED", filledQuantity: String(b.filledQty || 0), averagePrice: "0" };
     if (this.cfg.LIVE && this.broker) {
       try {
-        await this.broker.cancel(b.orderId);
+        confirmed = await this.broker.cancel(b.orderId);
       } catch (err) {
         this.emit("bid_cancel_error", { orderId: b.orderId, err: String(err.message || err) });
+        try {
+          confirmed = await this.broker.order(b.orderId);
+        } catch (err2) {
+          this.emit("bid_cancel_unconfirmed", { orderId: b.orderId, err: String(err2.message || err2) });
+          return null;
+        }
       }
+    }
+    const filled = filledQty(confirmed) || b.filledQty || 0;
+    const avg = Number(confirmed.averagePrice) > 0 ? Number(confirmed.averagePrice) : b.limitPx;
+    if (confirmed.status === "FILLED" || filled > 0) {
+      this.emit("bid_cancel_filled", { orderId: b.orderId, filled, status: confirmed.status, reason });
+      this.openPositionFromFill(avg, b.placedMin, filled || b.qty);
+      return this.position;
+    }
+    if (this.cfg.LIVE && !["CANCELLED", "REJECTED", "EXPIRED"].includes(String(confirmed.status || "").toUpperCase())) {
+      this.emit("bid_cancel_unconfirmed", { orderId: b.orderId, status: confirmed.status, reason });
+      return null;
     }
     this.emit("bid_cancelled", { orderId: b.orderId, symbol: b.symbol, reason, placedMin: b.placedMin });
     this.pendingBid = null;
+    return null;
   }
 
-  openPositionFromFill(fillPx, fillMin) {
+  openPositionFromFill(fillPx, fillMin, qty = null) {
     const b = this.pendingBid;
+    if (!b) return this.position;
+    const px = Number(fillPx);
+    if (!(px > 0)) {
+      this.emit("fill_rejected", { why: "bad_fill_px", fillPx });
+      return null;
+    }
     this.pendingBid = null;
+    const useQty = qty != null ? qty : b.qty;
     this.position = createExitState({
-      entryPx: fillPx,
+      entryPx: px,
       entryMin: fillMin,
-      qty: b.qty,
+      qty: useQty,
       symbol: b.symbol,
       side: b.side,
       setup: b.setup,
       cfg: this.cfg,
     });
     this.position.source = b.source;
-    this.position.sweetSpot = isOptionSweetSpot(fillPx, this.cfg);
+    this.position.sweetSpot = isOptionSweetSpot(px, this.cfg);
+    const prior = this.optSeries[b.symbol] || [];
+    for (const bar of prior) pushClosedOptionBar(this.position, bar);
     this.emit("entry_filled", {
       orderId: b.orderId,
       symbol: b.symbol,
       side: b.side,
       source: b.source,
       setup: b.setup,
-      qty: b.qty,
-      fillPx,
+      qty: useQty,
+      fillPx: px,
       fillMin,
       sweetSpot: this.position.sweetSpot,
     });
@@ -214,26 +348,65 @@ class PB2Engine {
     const pos = this.position;
     if (!pos) return null;
 
-    let sellPx = round2(exitResult.exitPx);
+    let sellPx = roundOptionTick(exitResult.exitPx);
     let orderId = `PAPER-EXIT-${Date.now()}`;
+    let fillPx = sellPx;
 
     if (this.cfg.LIVE && this.broker) {
+      let vq = null;
       try {
-        const q = await this.broker.optionBid(pos.symbol);
-        if (q && q.bid > 0) sellPx = round2(q.bid);
-      } catch {}
-      orderId = await this.broker.place({
-        symbol: pos.symbol,
-        side: "SELL",
-        type: "LIMIT",
-        qty: pos.qty,
-        limit: sellPx,
-        openClose: "CLOSE",
-      });
+        const q = typeof this.broker.optionBid === "function" ? await this.broker.optionBid(pos.symbol) : null;
+        vq = validQuote(q);
+      } catch (err) {
+        this.emit("exit_quote_error", { symbol: pos.symbol, err: String(err.message || err) });
+      }
+      if (!vq || !(vq.bid > 0)) {
+        this.emit("exit_blocked_stale_quote", { symbol: pos.symbol, decision: exitResult.decision });
+        return null;
+      }
+      sellPx = roundOptionTick(vq.bid);
+      if (!(sellPx > 0)) {
+        this.emit("exit_blocked_stale_quote", { symbol: pos.symbol, decision: exitResult.decision });
+        return null;
+      }
+      try {
+        if (this.exitOrder && this.exitOrder.orderId) {
+          const st = await this.broker.order(this.exitOrder.orderId);
+          if (st.status === "FILLED") {
+            fillPx = Number(st.averagePrice) > 0 ? Number(st.averagePrice) : this.exitOrder.limitPx;
+            orderId = this.exitOrder.orderId;
+          } else {
+            await this.broker.cancel(this.exitOrder.orderId);
+            this.exitOrder = null;
+          }
+        }
+        if (!this.exitOrder) {
+          orderId = await this.broker.place({
+            symbol: pos.symbol,
+            side: "SELL",
+            type: "LIMIT",
+            qty: pos.qty,
+            limit: sellPx,
+            openClose: "CLOSE",
+          });
+          this.exitOrder = { orderId, limitPx: sellPx, placedMin: exitMin };
+        }
+        const st = await this.broker.order(orderId);
+        if (st.status !== "FILLED") {
+          this.emit("exit_working", { orderId, status: st.status, limitPx: sellPx, decision: exitResult.decision });
+          return null;
+        }
+        fillPx = Number(st.averagePrice) > 0 ? Number(st.averagePrice) : sellPx;
+        this.exitOrder = null;
+      } catch (err) {
+        this.emit("exit_order_error", { symbol: pos.symbol, err: String(err.message || err) });
+        return null;
+      }
     }
 
-    const retPct = sellPx / pos.entryPx - 1.0;
-    const pnlUsd = (sellPx - pos.entryPx) * 100 * pos.qty;
+    if (!(fillPx > 0)) fillPx = sellPx || pos.entryPx;
+    const retPct = fillPx / pos.entryPx - 1.0;
+    const pnlUsd = (fillPx - pos.entryPx) * 100 * pos.qty;
     this.equity = Number((this.equity + pnlUsd).toFixed(2));
 
     const trade = {
@@ -246,7 +419,7 @@ class PB2Engine {
       entryMin: pos.entryMin,
       exitMin,
       entryPx: pos.entryPx,
-      exitPx: sellPx,
+      exitPx: fillPx,
       retPct: Number((retPct * 100).toFixed(2)),
       pnlUsd: Number(pnlUsd.toFixed(2)),
       decision: exitResult.decision,
@@ -271,54 +444,185 @@ class PB2Engine {
     return trade;
   }
 
+  snapshot() {
+    return {
+      day: this.day,
+      mode: this.cfg.LIVE ? "LIVE" : "PAPER",
+      equity: this.equity,
+      dayStartEquity: this.dayStartEquity,
+      dailyLocked: this.dailyLocked,
+      pendingBid: this.pendingBid,
+      position: this.position,
+      exitOrder: this.exitOrder,
+      lastFlagBar: this.lastFlagBar,
+      trades: this.trades,
+      tradesCount: this.trades.length,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  restore(snap) {
+    if (!snap || snap.day !== this.day) return false;
+    if (Number.isFinite(snap.equity)) this.equity = snap.equity;
+    if (Number.isFinite(snap.dayStartEquity)) this.dayStartEquity = snap.dayStartEquity;
+    this.dailyLocked = !!snap.dailyLocked;
+    this.pendingBid = snap.pendingBid || null;
+    this.position = snap.position || null;
+    this.exitOrder = snap.exitOrder || null;
+    this.lastFlagBar = snap.lastFlagBar || this.lastFlagBar;
+    this.trades = Array.isArray(snap.trades) ? snap.trades : [];
+    this.emit("state_restored", {
+      pending: !!this.pendingBid,
+      position: this.position ? this.position.symbol : null,
+      trades: this.trades.length,
+    });
+    return true;
+  }
+
+  async reconcileBroker() {
+    if (!this.cfg.LIVE || !this.broker) return { adopted: false };
+    const positions = typeof this.broker.openOptionPositions === "function" ? await this.broker.openOptionPositions() : [];
+    const orders = typeof this.broker.openOptionOrders === "function" ? await this.broker.openOptionOrders() : [];
+    const spyPos = (positions || []).filter((p) => String(p.option_id || (p.instrument && p.instrument.symbol) || "").toUpperCase().startsWith(this.cfg.SYMBOL));
+    const spyOrd = (orders || []).filter((o) => String((o.instrument && o.instrument.symbol) || o.symbol || "").toUpperCase().startsWith(this.cfg.SYMBOL));
+
+    if (spyPos.length > 1) {
+      this.emit("reconcile_multi_position", { count: spyPos.length });
+    }
+
+    if (spyPos.length >= 1) {
+      const p = spyPos[0];
+      const sym = p.option_id || p.instrument.symbol;
+      const qty = Math.abs(Math.round(Number(p.quantity) || 0));
+      const avg = Number(p.averagePrice || p.avgPrice || p.costBasis || 0);
+      if (!this.position || this.position.symbol !== sym) {
+        const entryPx = avg > 0 ? avg : this.position && this.position.entryPx;
+        if (entryPx > 0 && qty > 0) {
+          this.pendingBid = null;
+          this.position = createExitState({
+            entryPx,
+            entryMin: this.position ? this.position.entryMin : 0,
+            qty,
+            symbol: sym,
+            side: String(sym).includes("C") && !String(sym).slice(-9).startsWith("P") ? "call" : "put",
+            setup: (this.position && this.position.setup) || "reconciled",
+            cfg: this.cfg,
+          });
+          this.emit("reconcile_adopt_position", { symbol: sym, qty, entryPx });
+        }
+      } else if (qty > 0) {
+        this.position.qty = qty;
+      }
+    } else if (this.position && this.cfg.LIVE) {
+      this.emit("reconcile_local_position_missing", { symbol: this.position.symbol });
+      this.position = null;
+      this.exitOrder = null;
+    }
+
+    const buyOrders = spyOrd.filter((o) => String(o.orderSide || o.side || "").toUpperCase() === "BUY");
+    if (!this.position && buyOrders.length) {
+      const o = buyOrders[0];
+      const id = o.orderId || o.id;
+      if (!this.pendingBid || this.pendingBid.orderId !== id) {
+        this.pendingBid = {
+          orderId: id,
+          symbol: o.instrument.symbol,
+          side: String(o.instrument.symbol).slice(-9, -8) === "C" ? "call" : "put",
+          source: "reconciled",
+          setup: "reconciled",
+          qty: Math.round(Number(o.quantity) || 0),
+          filledQty: filledQty(o),
+          markPx: Number(o.limitPrice) || 0,
+          limitPx: Number(o.limitPrice) || 0,
+          placedMin: 0,
+          waitMin: this.cfg.REV_BID_WAIT_MIN,
+        };
+        this.emit("reconcile_adopt_order", { orderId: id, symbol: this.pendingBid.symbol });
+      }
+    } else if (this.pendingBid && !spyOrd.some((o) => (o.orderId || o.id) === this.pendingBid.orderId) && !this.position) {
+      try {
+        const st = await this.broker.order(this.pendingBid.orderId);
+        if (st.status === "FILLED" || filledQty(st) > 0) {
+          this.openPositionFromFill(Number(st.averagePrice) || this.pendingBid.limitPx, this.pendingBid.placedMin, filledQty(st) || this.pendingBid.qty);
+        } else if (["CANCELLED", "REJECTED", "EXPIRED"].includes(st.status)) {
+          this.pendingBid = null;
+        }
+      } catch (err) {
+        this.emit("reconcile_order_lookup_failed", { err: String(err.message || err) });
+      }
+    }
+
+    return { positions: spyPos.length, orders: spyOrd.length };
+  }
+
   /**
    * Process one closed 1-minute bar tick.
-   * ctx = {
-   *   min, etHHMM, spyBars, prevClose, open, callWall, putWall,
-   *   vix1dChg15, vixChg15,
-   *   rulebookSignals?: [{ side, matchedSetups, symbol?, markPx?, optBars? }],
-   *   getOptionBar?: (symbol, min) => { open, high, low, close } | null,
-   *   getOptionSeries?: (symbol) => number[] | null,
-   * }
    */
   async onMinuteBar(ctx) {
     const { min, etHHMM, spyBars } = ctx;
-    const isEod = (etHHMM && etHHMM >= this.cfg.FLAT_ET) || min >= this.cfg.FLAT_MIN;
+    const flatEt = sessionFlatEt(this.day, this.cfg);
+    const flatMin = sessionFlatMin(this.day, this.cfg);
+    const isEod = (etHHMM && etHHMM >= flatEt) || min >= flatMin;
 
-    // 1. EOD hard flatten (15:25 ET)
+    if (ctx.getOptionBar) {
+      const watch = new Set();
+      if (this.pendingBid) watch.add(this.pendingBid.symbol);
+      if (this.position) watch.add(this.position.symbol);
+      for (const sig of ctx.rulebookSignals || []) if (sig.symbol) watch.add(sig.symbol);
+      for (const sym of watch) {
+        const bar = ctx.getOptionBar(sym, min);
+        if (bar) this.rememberOptionBar(sym, bar, min);
+      }
+    }
+
+    // 1. EOD hard flatten
     if (isEod) {
       if (this.pendingBid) {
         await this.cancelPendingBid("eod_flat");
       }
       if (this.position) {
         const bar = ctx.getOptionBar ? ctx.getOptionBar(this.position.symbol, min) : null;
-        const px = bar && Number.isFinite(bar.close) ? bar.close : this.position.entryPx;
+        const px = bar && Number.isFinite(bar.close) && bar.close > 0 ? bar.close : this.position.entryPx;
         const res = stepExit(this.position, { high: px, low: px, close: px, min, etHHMM }, this.cfg);
-        await this.closePosition(res, min);
+        await this.closePosition(res.decision === "HOLD" ? { ...res, decision: "EXIT_EOD", exitPx: px, reason: `EOD flat at ${etHHMM || flatEt}` } : res, min);
       }
       return;
     }
 
-    // 2. Manage resting bid (check fill or 15-min expiry)
+    // 2. Manage resting bid (fill, partial fill, or 15-min expiry)
     if (this.pendingBid) {
       const b = this.pendingBid;
       const elapsed = min - b.placedMin;
 
       if (this.cfg.LIVE && this.broker) {
-        const ord = await this.broker.order(b.orderId);
-        if (ord.status === "FILLED") {
-          const fillPx = Number(ord.averagePrice) > 0 ? Number(ord.averagePrice) : b.limitPx;
-          this.openPositionFromFill(fillPx, min);
-        } else if (ord.status === "CANCELLED" || ord.status === "REJECTED") {
-          this.emit("bid_closed_by_broker", { orderId: b.orderId, status: ord.status, reason: ord.rejectReason });
-          this.pendingBid = null;
-        } else if (elapsed >= b.waitMin) {
-          await this.cancelPendingBid("bid_expired_15m");
+        try {
+          const ord = await this.broker.order(b.orderId);
+          const filled = filledQty(ord);
+          if (filled > 0) b.filledQty = filled;
+          if (ord.status === "FILLED") {
+            const fillPx = Number(ord.averagePrice) > 0 ? Number(ord.averagePrice) : b.limitPx;
+            this.openPositionFromFill(fillPx, min, filled || b.qty);
+          } else if (ord.status === "PARTIALLY_FILLED") {
+            this.emit("bid_partial", { orderId: b.orderId, filled, qty: b.qty, averagePrice: ord.averagePrice });
+            if (elapsed >= b.waitMin) {
+              await this.cancelPendingBid("bid_expired_15m_partial");
+            }
+          } else if (ord.status === "CANCELLED" || ord.status === "REJECTED") {
+            if (filled > 0) {
+              this.openPositionFromFill(Number(ord.averagePrice) > 0 ? Number(ord.averagePrice) : b.limitPx, min, filled);
+            } else {
+              this.emit("bid_closed_by_broker", { orderId: b.orderId, status: ord.status, reason: ord.rejectReason });
+              this.pendingBid = null;
+            }
+          } else if (elapsed >= b.waitMin) {
+            await this.cancelPendingBid("bid_expired_15m");
+          }
+        } catch (err) {
+          this.emit("bid_poll_error", { orderId: b.orderId, err: String(err.message || err) });
         }
       } else {
-        // Paper / dry-run fill check on 1-min bar low
         const optBar = ctx.getOptionBar ? ctx.getOptionBar(b.symbol, min) : null;
-        if (optBar && Number.isFinite(optBar.low) && optBar.low <= b.limitPx) {
+        if (optBar && Number.isFinite(optBar.low) && optBar.low > 0 && optBar.low <= b.limitPx) {
           this.openPositionFromFill(b.limitPx, min);
         } else if (elapsed >= b.waitMin) {
           await this.cancelPendingBid("bid_expired_15m");
@@ -326,13 +630,19 @@ class PB2Engine {
       }
     }
 
-    // 3. Manage open position with Delayed Break-Even Exit
+    // 3. Manage open position with Delayed BE + Fluid Profit Trail
     if (this.position && this.position.entryMin < min) {
-      const optBar = ctx.getOptionBar ? ctx.getOptionBar(this.position.symbol, min) : null;
-      if (optBar && Number.isFinite(optBar.close)) {
-        const res = stepExit(this.position, { ...optBar, min, etHHMM }, this.cfg);
-        if (res.decision !== "HOLD") {
-          await this.closePosition(res, min);
+      if (this.exitOrder && this.cfg.LIVE) {
+        await this.closePosition({ decision: this.position.exitDecision || "EXIT_TRAIL", reason: "retry_exit", exitPx: this.position.entryPx }, min);
+      } else {
+        const optBar = ctx.getOptionBar ? ctx.getOptionBar(this.position.symbol, min) : null;
+        if (optBar && Number.isFinite(optBar.close) && optBar.close > 0) {
+          const res = stepExit(this.position, { ...optBar, min, etHHMM }, this.cfg);
+          if (res.decision !== "HOLD") {
+            await this.closePosition(res, min);
+          }
+        } else {
+          this.emit("position_bar_missing", { symbol: this.position.symbol, min });
         }
       }
     }
@@ -340,18 +650,18 @@ class PB2Engine {
     // 4. Evaluate new entries only if flat & allowed
     const gate = this.canOpenNewTrade(min);
     if (!gate.ok) return;
+    if (!Array.isArray(spyBars) || spyBars.length === 0) return;
 
     const ind = computeSpyIndicators(spyBars);
     const idx = spyBars.length - 1;
     const spyClose = ind.c[idx];
     const vwap = ind.vwap[idx];
 
-    // 4a. Pruned Rulebook Reversal Signals (bid -8%, 15m wait)
     for (const sig of ctx.rulebookSignals || []) {
       const sym = sig.symbol || buildOsiSymbol(this.day, sig.side, spyClose, this.cfg.SYMBOL);
       const optBar = ctx.getOptionBar ? ctx.getOptionBar(sym, min) : null;
       const markPx = sig.markPx ?? (optBar ? optBar.close : null);
-      const optCloses = ctx.getOptionSeries ? ctx.getOptionSeries(sym) : null;
+      const optCloses = ctx.getOptionSeries ? ctx.getOptionSeries(sym) : (this.optSeries[sym] || []).map((b) => b.close);
       const optEma9 = optCloses && optCloses.length ? emaSeries(optCloses, 9)[optCloses.length - 1] : sig.optEma9 ?? null;
 
       const check = evaluateReversalFilters(
@@ -386,15 +696,14 @@ class PB2Engine {
       const placed = await this.placeRestingBid({
         source: "rulebook",
         side: sig.side,
-        setup: sig.matchedSetups.filter((s) => !this.cfg.DROP_SETUPS.includes(s)).join("+"),
+        setup: (sig.matchedSetups || []).filter((s) => !this.cfg.DROP_SETUPS.includes(s)).join("+"),
         symbol: sym,
         markPx,
         min,
       });
-      if (placed) return; // single-position lock
+      if (placed) return;
     }
 
-    // 4b. Pause-and-Go Tight Flag Breakout (bid -5%, 15m wait)
     for (const side of ["call", "put"]) {
       if (idx - this.lastFlagBar[side] < this.cfg.FLAG.cooldownBars) continue;
       const hit = detectPauseGoFlagAtBar(spyBars, idx, side, ind, this.cfg);
@@ -403,7 +712,7 @@ class PB2Engine {
 
       const sym = buildOsiSymbol(this.day, side, spyClose, this.cfg.SYMBOL);
       const optBar = ctx.getOptionBar ? ctx.getOptionBar(sym, min) : null;
-      const markPx = optBar ? optBar.close : null;
+      const markPx = optBar && optBar.close > 0 ? optBar.close : null;
       const placed = await this.placeRestingBid({
         source: "pause_go_flag",
         side,
@@ -426,23 +735,7 @@ function writeDailyArtifacts(engine, stateDir) {
   fs.writeFileSync(logPath, jsonl, "utf8");
 
   const statePath = path.join(stateDir, "state.json");
-  fs.writeFileSync(
-    statePath,
-    JSON.stringify(
-      {
-        day: engine.day,
-        mode: engine.cfg.LIVE ? "LIVE" : "PAPER",
-        equity: engine.equity,
-        dayStartEquity: engine.dayStartEquity,
-        dailyLocked: engine.dailyLocked,
-        tradesCount: engine.trades.length,
-        updatedAt: new Date().toISOString(),
-      },
-      null,
-      2
-    ),
-    "utf8"
-  );
+  fs.writeFileSync(statePath, JSON.stringify(engine.snapshot(), null, 2), "utf8");
 
   const dayPct = engine.dayStartEquity > 0 ? ((engine.equity / engine.dayStartEquity - 1) * 100).toFixed(2) : "0.00";
   const wins = engine.trades.filter((t) => t.pnlUsd > 0).length;
@@ -465,12 +758,77 @@ function writeDailyArtifacts(engine, stateDir) {
   fs.writeFileSync(path.join(stateDir, "summaries", `${engine.day}.md`), lines.join("\n") + "\n", "utf8");
 }
 
+function loadSavedState(stateDir, day) {
+  const statePath = path.join(stateDir, "state.json");
+  if (!fs.existsSync(statePath)) return null;
+  try {
+    const snap = JSON.parse(fs.readFileSync(statePath, "utf8"));
+    return snap && snap.day === day ? snap : null;
+  } catch {
+    return null;
+  }
+}
+
 function tryRequire(rel) {
   try {
     return require(rel);
   } catch {
     return null;
   }
+}
+
+function toEngineSpyBars(publicBars) {
+  return (publicBars || []).map(publicBarToOhlc).filter(Boolean);
+}
+
+async function fetchClosedBars(api, symbol, type, nowSec) {
+  const marks = tryRequire("../marks");
+  const raw = await api.bars(symbol, type);
+  const closed = marks && marks.closedOnly ? marks.closedOnly(raw, nowSec) : raw;
+  return closed || [];
+}
+
+function createSignalMatcher(day, cfg, { historyBeforeFirstBar = false } = {}) {
+  const coreMod = tryRequire("../vibe/core");
+  const liveMod = tryRequire("../vibe/live");
+  if (!coreMod || !liveMod) return null;
+  const rb = coreMod.loadRulebook(cfg.RULEBOOK_PATH);
+  const core = new coreMod.VibeCore({
+    rb,
+    state: { balance: cfg.PAPER_START_EQUITY },
+    mode: "sim",
+    log: () => {},
+    maxOpen: 1,
+  });
+  core.newDay(day);
+  const pendingSignals = [];
+  const live = new liveMod.LiveDay({
+    day,
+    core,
+    root: cfg.SYMBOL,
+    historyBeforeFirstBar,
+    onMark: (vm, row) => {
+      if (row && Array.isArray(row.matched) && row.matched.length) {
+        pendingSignals.push({
+          side: vm.s === "C" ? "call" : "put",
+          matchedSetups: row.matched.slice(),
+          symbol: vm.sym,
+          markPx: vm.e,
+          tod: vm.tod,
+        });
+      }
+    },
+  });
+  return {
+    live,
+    drain(min) {
+      const out = pendingSignals.filter((s) => s.tod === min);
+      for (let i = pendingSignals.length - 1; i >= 0; i--) {
+        if (pendingSignals[i].tod <= min) pendingSignals.splice(i, 1);
+      }
+      return out;
+    },
+  };
 }
 
 async function runCli() {
@@ -500,6 +858,7 @@ async function runCli() {
   const pubMod = tryRequire("../public");
   const brokerMod = tryRequire("../public_broker");
   const vibeCoreMod = tryRequire("../vibe/core");
+  const marksMod = tryRequire("../marks");
 
   if (cfg.MODE === "check") {
     const vix = await fetchVixSnapshot();
@@ -530,25 +889,32 @@ async function runCli() {
     return;
   }
 
-  if (!process.env.FORCE && (now.weekday === "Sat" || now.weekday === "Sun")) {
-    console.log("Weekend — exiting.");
+  if (!process.env.FORCE && (isWeekend(now.weekday) || isNyseHoliday(now.day))) {
+    console.log(`${isNyseHoliday(now.day) ? "NYSE holiday" : "Weekend"} — exiting.`);
     return;
   }
-  if (!process.env.FORCE && (now.minAfterOpen < -30 || now.minAfterOpen > cfg.FLAT_MIN + 15)) {
+  const flatMin = sessionFlatMin(now.day, cfg);
+  if (!process.env.FORCE && (now.minAfterOpen < -30 || now.minAfterOpen > flatMin + 15)) {
     console.log(`Outside market window (${now.hms} ET) — exiting.`);
     return;
   }
 
   if (!pubMod || !brokerMod) {
-    throw new Error("Missing ../public.js or ../public_broker.js — drop spy0dte/pb2 into the stoch-bot repo.");
+    throw new Error("Missing ../public.js or ../public_broker.js in this repository.");
   }
 
-  const api = new pubMod.PublicAPI(cfg.PUBLIC_API_SECRET, { accountId: cfg.ACCOUNT_ID });
-  await api.auth();
-  const broker = new brokerMod.PublicBroker(api);
-  await broker.setup();
-  const startEq = cfg.LIVE ? await broker.optionsBuyingPower() : cfg.PAPER_START_EQUITY;
+  let api = null;
+  let broker = null;
+  if (cfg.PUBLIC_API_SECRET) {
+    api = new pubMod.PublicAPI(cfg.PUBLIC_API_SECRET, { accountId: cfg.ACCOUNT_ID });
+    await api.auth();
+    broker = new brokerMod.PublicBroker(api);
+    await broker.setup();
+  } else if (cfg.LIVE) {
+    throw new Error("PB2_LIVE=1 requires PUBLIC_API_SECRET");
+  }
 
+  const startEq = cfg.LIVE && broker ? await broker.optionsBuyingPower() : cfg.PAPER_START_EQUITY;
   const engine = new PB2Engine({
     cfg,
     broker,
@@ -557,29 +923,141 @@ async function runCli() {
     log: (ev, row) => console.log(`${row.at} [${row.mode}] ${ev} ${JSON.stringify(row)}`),
   });
 
-  // Main live/paper polling loop (runs until 15:25 ET flat)
+  const saved = loadSavedState(cfg.STATE_DIR, now.day);
+  if (saved) engine.restore(saved);
+  if (cfg.LIVE && broker) {
+    try {
+      await engine.reconcileBroker();
+    } catch (err) {
+      engine.emit("reconcile_error", { err: String(err.message || err) });
+    }
+  }
+
+  const matcher = createSignalMatcher(now.day, cfg, {
+    historyBeforeFirstBar: now.minAfterOpen > cfg.ENTRY_START_MIN,
+  });
+  const optCache = {};
   let lastProcessedMin = -1;
+  let prevClose = null;
+  let dayOpen = null;
+
+  const sleep = pubMod.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+
   while (true) {
     const t = etNow();
-    if (t.minAfterOpen >= cfg.FLAT_MIN) {
-      await engine.onMinuteBar({ min: t.minAfterOpen, etHHMM: t.hhmm, spyBars: [] });
+    const flatNow = sessionFlatMin(t.day, cfg);
+    if (t.minAfterOpen >= flatNow) {
+      for (let i = 0; i < 8 && (engine.position || engine.pendingBid || engine.exitOrder); i++) {
+        try {
+          await engine.onMinuteBar({ min: t.minAfterOpen, etHHMM: sessionFlatEt(t.day, cfg), spyBars: [] });
+        } catch (err) {
+          engine.emit("eod_error", { err: String(err.message || err) });
+        }
+        if (engine.position || engine.pendingBid || engine.exitOrder) await sleep(5000);
+      }
+      if (cfg.LIVE && (engine.position || engine.exitOrder)) {
+        throw new Error("EOD flatten did not close the live position; crash-close safety should run");
+      }
       break;
     }
     if (t.minAfterOpen >= 0 && t.minAfterOpen > lastProcessedMin) {
       try {
-        const [vix, spyQuoteMap] = await Promise.all([
-          fetchVixSnapshot(),
-          api.quotes([cfg.SYMBOL], "EQUITY"),
-        ]);
-        const q = spyQuoteMap && spyQuoteMap[cfg.SYMBOL];
-        const last = q ? Number(q.last || q.ask || q.bid || 0) : 0;
-        engine.emit("heartbeat", { min: t.minAfterOpen, spy: last, vix1dChg15: vix.vix1dChg15 });
+        const nowSec = Math.floor(Date.now() / 1000);
+        let spyPublic = [];
+        if (api) {
+          spyPublic = await fetchClosedBars(api, cfg.SYMBOL, "EQUITY", nowSec);
+        }
+        const spyBars = toEngineSpyBars(spyPublic);
+        if (spyBars.length) {
+          if (dayOpen == null) dayOpen = spyBars[0].open;
+        }
+
+        const vix = await fetchVixSnapshot();
+        let spyQuote = null;
+        if (api) {
+          const spyQuoteMap = await api.quotes([cfg.SYMBOL], "EQUITY");
+          spyQuote = spyQuoteMap && spyQuoteMap[cfg.SYMBOL];
+          const pc = Number(spyQuote && (spyQuote.previousClose ?? spyQuote.prevClose ?? spyQuote.close));
+          if (pc > 0) prevClose = pc;
+        }
+        if (!(prevClose > 0) && spyBars.length) prevClose = spyBars[0].open;
+
+        const lastClose = spyBars.length ? spyBars[spyBars.length - 1].close : Number(spyQuote && (spyQuote.last || spyQuote.bid)) || 0;
+        const pane = marksMod && lastClose > 0 ? marksMod.paneStrikes(lastClose) : null;
+        const need = new Set();
+        if (pane) {
+          need.add(marksMod.osi(now.day, "C", pane.call, null, cfg.SYMBOL));
+          need.add(marksMod.osi(now.day, "P", pane.put, null, cfg.SYMBOL));
+        }
+        if (engine.pendingBid) need.add(engine.pendingBid.symbol);
+        if (engine.position) need.add(engine.position.symbol);
+
+        if (api) {
+          for (const sym of need) {
+            try {
+              optCache[sym] = await fetchClosedBars(api, sym, "OPTION", nowSec);
+            } catch (err) {
+              engine.emit("opt_bars_error", { symbol: sym, err: String(err.message || err) });
+            }
+          }
+        }
+
+        const getOptionBar = (sym, min) => {
+          const bars = optCache[sym] || [];
+          if (!bars.length) return null;
+          const want = min;
+          for (let i = bars.length - 1; i >= 0; i--) {
+            const b = bars[i];
+            const tod = marksMod ? (((marksMod.coreT(b) % 86400) + 86400) % 86400) / 60 - 570 : want;
+            if (tod === want) return publicBarToOhlc(b);
+          if (i === bars.length - 1 && tod <= want) return publicBarToOhlc(b);
+          }
+          return publicBarToOhlc(bars[bars.length - 1]);
+        };
+        const getOptionSeries = (sym) => (optCache[sym] || []).map((b) => Number(b.close)).filter((x) => x > 0);
+
+        let rulebookSignals = [];
+        if (matcher && spyPublic.length && marksMod) {
+          const paneOpt = {};
+          if (pane) {
+            paneOpt[marksMod.osi(now.day, "C", pane.call, null, cfg.SYMBOL)] = optCache[marksMod.osi(now.day, "C", pane.call, null, cfg.SYMBOL)] || [];
+            paneOpt[marksMod.osi(now.day, "P", pane.put, null, cfg.SYMBOL)] = optCache[marksMod.osi(now.day, "P", pane.put, null, cfg.SYMBOL)] || [];
+          }
+          const B = spyBars.length - 1;
+          matcher.live.onBar(B, spyPublic, paneOpt, (sym) => optCache[sym] || null);
+          rulebookSignals = matcher.drain(B).map((s) => {
+            const bar = getOptionBar(s.symbol, B);
+            return { ...s, markPx: s.markPx > 0 ? s.markPx : bar ? bar.close : null };
+          });
+        }
+
+        engine.emit("heartbeat", {
+          min: t.minAfterOpen,
+          spy: lastClose,
+          bars: spyBars.length,
+          signals: rulebookSignals.length,
+          vix1dChg15: vix.vix1dChg15,
+        });
+
+        await engine.onMinuteBar({
+          min: spyBars.length ? spyBars.length - 1 : t.minAfterOpen,
+          etHHMM: t.hhmm,
+          spyBars,
+          prevClose,
+          open: dayOpen,
+          vix1dChg15: vix.vix1dChg15,
+          vixChg15: vix.vixChg15,
+          rulebookSignals,
+          getOptionBar,
+          getOptionSeries,
+        });
+        writeDailyArtifacts(engine, cfg.STATE_DIR);
         lastProcessedMin = t.minAfterOpen;
       } catch (err) {
         engine.emit("loop_error", { err: String(err.message || err) });
       }
     }
-    await pubMod.sleep(cfg.POLL_MS);
+    await sleep(cfg.POLL_MS);
   }
 
   writeDailyArtifacts(engine, cfg.STATE_DIR);
@@ -597,5 +1075,11 @@ module.exports = {
   buildOsiSymbol,
   etNow,
   round2,
+  roundOptionTick,
+  validQuote,
+  isNyseHoliday,
+  isWeekend,
+  sessionFlatMin,
   writeDailyArtifacts,
+  loadSavedState,
 };

@@ -36,7 +36,11 @@ class PublicBroker {
   }
   async optionBid(sym) {
     const q = (await this.api.quotes([sym], "OPTION"))[sym];
-    return q && q.outcome === "SUCCESS" ? { bid: +q.bid || 0, ask: +q.ask || 0 } : null;
+    if (!q || (q.outcome && q.outcome !== "SUCCESS")) return null;
+    const bid = +q.bid;
+    const ask = +q.ask;
+    if (!(bid > 0) && !(ask > 0)) return null;
+    return { bid: bid > 0 ? bid : 0, ask: ask > 0 ? ask : 0, last: +q.last || 0 };
   }
   async placeById({ option_id, side, qty, limit }) {
     return this.api.place({ symbol: option_id, side: String(side).toUpperCase(), type: "LIMIT", qty, limit, openClose: "CLOSE" });
