@@ -1,0 +1,15 @@
+{
+  "name": "2027retirement",
+  "version": "1.0.0",
+  "description": "Standalone SPY 0DTE Playbook 2 (PB2) Public.com trading bot (dry-run by default)",
+  "main": "spy0dte/pb2/bot.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node spy0dte/pb2/bot.js",
+    "check": "MODE=check node spy0dte/pb2/bot.js",
+    "test": "node spy0dte/pb2/test_pb2_mock.js"
+  },
+  "private": true
+}

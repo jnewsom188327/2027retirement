@@ -1,0 +1,102 @@
+name: SPY 0DTE PB2 Bot (Public.com)
+
+# Standalone Playbook 2 (Balanced All-Weather + 25% Daily Gain Lock) bot on Public.com.
+# SAFETY: DRY-RUN / PAPER is ALWAYS the default.
+# Scheduled runs only trade live if repo variable PB2_PUBLIC_LIVE == "1".
+# Manual runs default to mode=check and live=false.
+on:
+  schedule:
+    - cron: "20 13 * * 1-5"   # 9:20 AM ET (EDT)
+    - cron: "20 14 * * 1-5"   # 9:20 AM ET (EST)
+    - cron: "3 14 * * 1-5"    # Backup start 9:03 AM EST
+    - cron: "11 14 * * 1-5"   # Backup start 9:11 AM EST
+    - cron: "3 13 * * 1-5"    # Backup start 9:03 AM EDT
+    - cron: "11 13 * * 1-5"   # Backup start 9:11 AM EDT
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "check = verify Public auth + VIX feed + rulebook (no orders); run = full session"
+        type: choice
+        default: "check"
+        options:
+          - check
+          - run
+      live:
+        description: "Trade REAL money on Public? Leave false for paper/dry-run."
+        type: boolean
+        default: false
+      max_order_usd:
+        description: "Hard dollar cap per order (USD)"
+        type: string
+        default: "2500"
+      alloc_pct:
+        description: "Fraction of equity per trade (0.25 = 25%)"
+        type: string
+        default: "0.25"
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: spy-pb2-public
+  cancel-in-progress: false
+
+jobs:
+  pb2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 358
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pull latest bot state
+        run: git pull --ff-only origin main || true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run PB2 mock self-test before session
+        run: npm test
+      - name: Run PB2 Public Bot
+        env:
+          PUBLIC_API_SECRET: ${{ secrets.PUBLIC_API_SECRET }}
+          PUBLIC_ACCOUNT_ID: ${{ vars.PUBLIC_ACCOUNT_ID }}
+          MODE: ${{ github.event.inputs.mode || 'run' }}
+          PB2_LIVE: ${{ github.event_name == 'workflow_dispatch' && (github.event.inputs.live == 'true' && '1' || '0') || (vars.PB2_PUBLIC_LIVE == '1' && '1' || '0') }}
+          PB2_KILL_SWITCH: ${{ vars.PB2_KILL_SWITCH || '0' }}
+          PB2_MAX_ORDER_USD: ${{ github.event.inputs.max_order_usd || vars.PB2_MAX_ORDER_USD || '2500' }}
+          PB2_ALLOC_PCT: ${{ github.event.inputs.alloc_pct || vars.PB2_ALLOC_PCT || '0.25' }}
+          PB2_DAILY_GAIN_LOCK_PCT: ${{ vars.PB2_DAILY_GAIN_LOCK_PCT || '0.25' }}
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && 'yes' || '' }}
+        run: npm start
+      - name: Confirm dry-run default unless live is explicit
+        if: always()
+        run: |
+          echo "PB2_PUBLIC_LIVE=${{ vars.PB2_PUBLIC_LIVE }}"
+          echo "Scheduled live trading requires vars.PB2_PUBLIC_LIVE == 1. Unset stays dry-run."
+      - name: Crash / cancel safety close (LIVE mode only)
+        if: (failure() || cancelled()) && (github.event.inputs.mode || 'run') == 'run' && ((github.event_name == 'workflow_dispatch' && github.event.inputs.live == 'true') || (github.event_name != 'workflow_dispatch' && vars.PB2_PUBLIC_LIVE == '1'))
+        env:
+          PUBLIC_API_SECRET: ${{ secrets.PUBLIC_API_SECRET }}
+          PUBLIC_ACCOUNT_ID: ${{ vars.PUBLIC_ACCOUNT_ID }}
+          SAFETY_PUBLIC_ROOT: SPY
+          FORCE: "yes"
+        run: node spy0dte/safety.js
+      - name: Save PB2 state and logs
+        if: always()
+        run: |
+          git config user.name "pb2-public-bot"
+          git config user.email "pb2-public-bot@users.noreply.github.com"
+          git add -f spy0dte/pb2/state/summaries 2>/dev/null || true
+          if ! git diff --cached --quiet; then
+            git commit -m "pb2 public $(TZ=America/New_York date +%F)"
+            for i in 1 2 3 4 5; do git pull --rebase --autostash origin main && git push && break; sleep 10; done
+          fi
+      - name: Post daily summary issue
+        if: always() && (github.event.inputs.mode || 'run') == 'run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          D=$(TZ=America/New_York date +%F)
+          F="spy0dte/pb2/state/summaries/$D.md"
+          if [ -f "$F" ]; then
+            gh issue create --title "SPY PB2 Public · $D · $(cat "spy0dte/pb2/state/summaries/$D.title")" --body-file "$F" || true
+          fi
