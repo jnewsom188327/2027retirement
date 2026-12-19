@@ -26,7 +26,8 @@ PUBLIC_API_SECRET=... npm start
 - **Pause-and-Go Tight Flag Breakout:** Strong trend (`>= $1.50` or `>= 0.50%` off HOD/LOD, beyond VWAP/9 EMA/20 EMA), 5–12 min tight pause after a 10–25 min impulse leg (`>= $1.50` or `>= 0.40%`, `<= 35%` retrace, shrinking bar ranges), breakout bar close beyond pause high/low, 5-bar cooldown.
 - **Resting Limit Bids:** Reversals rest at **−8% under mark** (15-min auto-cancel); Pause-and-Go breakouts rest at **−5% under mark** (15-min auto-cancel).
 - **Delayed Break-Even + Fluid Profit Trail:** 100% riding (no half-sell at +10%, no +7% BE floor). Hard stop `-50%`, BE armed at `+10%`, continuous Fluid Profit Trail armed at `+15%` (5% under the high-water mark when green option ATR + fractal conviction is strong, tightening smoothly toward ~3% as momentum fades; never ratchets down; floor stays at or above 0%), EOD flat at `15:25 ET` (or 120-min max hold).
-- **Risk Controls:** 25% of equity per trade capped by `PB2_MAX_ORDER_USD` (default `$2,500`), 1 position at a time, **+25% daily equity gain lock**, and `PB2_KILL_SWITCH`.
+- **ATM execution, pane-strike signals:** Rulebook matching still watches the normal pane strikes so signals fire identically to the backtest. By default (`PB2_STRIKE_MODE=atm`) entries trade the closest whole SPY strike (`Math.round(spot)`). Set `PB2_STRIKE_MODE=1otm` to restore 1-strike OTM execution.
+- **Risk Controls:** Auto size taper when `PB2_ALLOC_PCT` is unset (`35%` below `$2,500`, `25%` from `$2,500` to under `$10,000`, `15%` at `$10,000+`), capped by `PB2_MAX_ORDER_USD` (default `$2,500`). An explicit `PB2_ALLOC_PCT` overrides the taper. 1 position at a time, **+25% daily equity gain lock**, and `PB2_KILL_SWITCH`.
 
 ## GitHub Actions Setup (New Repository)
 
@@ -38,7 +39,8 @@ PUBLIC_API_SECRET=... npm start
    - `PB2_PUBLIC_LIVE` — Leave unset or `0` for paper/dry-run. Set to `1` only when ready for scheduled live trading.
    - `PB2_KILL_SWITCH` — Optional emergency halt (`1` stops all new entries).
    - `PB2_MAX_ORDER_USD` — Optional hard cap per order (default `2500`).
-   - `PB2_ALLOC_PCT` — Optional equity allocation per trade (default `0.25`).
+   - `PB2_ALLOC_PCT` — Optional fixed equity allocation per trade. Leave unset to auto-taper `0.35` / `0.25` / `0.15` by account equity.
+   - `PB2_STRIKE_MODE` — Optional trade strike mode (default `atm`; also `1otm`).
    - `PB2_DAILY_GAIN_LOCK_PCT` — Optional daily gain lock (default `0.25`).
 4. Go to **Actions → SPY 0DTE PB2 Bot (Public.com) → Run workflow**:
    - First run `mode: check`, `live: false` to confirm auth + VIX feed + rulebook.

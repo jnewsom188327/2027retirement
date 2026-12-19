@@ -2,7 +2,7 @@
 // Safety default: DRY-RUN / PAPER mode (PB2_LIVE=0). Real orders require explicit PB2_LIVE=1 and PB2_KILL_SWITCH!=1.
 const fs = require("fs");
 const path = require("path");
-const { loadConfig } = require("./config");
+const { loadConfig, effectiveAllocPct } = require("./config");
 const { emaSeries, evaluateReversalFilters, isOptionSweetSpot } = require("./filters");
 const { computeSpyIndicators, detectPauseGoFlagAtBar } = require("./flag");
 const { createExitState, stepExit, pushClosedOptionBar } = require("./exits");
@@ -94,16 +94,25 @@ function publicBarToOhlc(b) {
 }
 
 /**
- * 1-strike OTM 0DTE OSI symbol (matches spy0dte/marks.js contractFor & tlib.py pick 1otm).
- * Call: first whole strike > spot; Put: first whole strike < spot.
+ * Whole-dollar strike for the configured trade mode.
+ * atm: closest whole strike to spot (Math.round) for both calls and puts.
+ * 1otm: call = first whole strike > spot; put = first whole strike < spot
+ *       (matches spy0dte/marks.js contractFor & tlib.py pick 1otm).
  */
-function buildOsiSymbol(day, side, spot, root = "SPY") {
+function strikeForMode(side, spot, strikeMode = "atm") {
+  const px = Number(spot);
+  if (!Number.isFinite(px)) return null;
+  const mode = String(strikeMode || "atm").toLowerCase();
+  if (mode === "1otm") {
+    const isCall = String(side).toLowerCase() === "call";
+    return isCall ? Math.floor(px) + 1 : Number.isInteger(px) ? px - 1 : Math.floor(px);
+  }
+  return Math.round(px);
+}
+
+function buildOsiSymbol(day, side, spot, root = "SPY", strikeMode = "atm") {
   const isCall = String(side).toLowerCase() === "call";
-  const strike = isCall
-    ? Math.floor(spot) + 1
-    : Number.isInteger(spot)
-      ? spot - 1
-      : Math.floor(spot);
+  const strike = strikeForMode(side, spot, strikeMode);
   const yymmdd = day.slice(2, 4) + day.slice(5, 7) + day.slice(8, 10);
   const cp = isCall ? "C" : "P";
   return `${root}${yymmdd}${cp}${String(Math.round(strike * 1000)).padStart(8, "0")}`;
@@ -139,9 +148,17 @@ class PB2Engine {
     return row;
   }
 
+  effectiveAllocPct() {
+    return effectiveAllocPct(this.cfg, this.equity);
+  }
+
+  tradeSymbol(side, spot) {
+    return buildOsiSymbol(this.day, side, spot, this.cfg.SYMBOL, this.cfg.STRIKE_MODE);
+  }
+
   calcContracts(limitPx) {
     if (!Number.isFinite(limitPx) || limitPx <= 0) return 0;
-    const budget = Math.min(this.equity * this.cfg.ALLOC_PCT, this.cfg.MAX_ORDER_USD);
+    const budget = Math.min(this.equity * this.effectiveAllocPct(), this.cfg.MAX_ORDER_USD);
     if (!(budget > 0)) return 0;
     const raw = Math.floor(budget / (limitPx * 100));
     const cap = Number.isFinite(this.cfg.MAX_CONTRACTS) ? this.cfg.MAX_CONTRACTS : Infinity;
@@ -270,6 +287,9 @@ class PB2Engine {
       offsetPct: -(offset * 100),
       waitMin,
       sweetSpot: this.pendingBid.sweetSpot,
+      allocPct: this.effectiveAllocPct(),
+      strikeMode: this.cfg.STRIKE_MODE,
+      equity: this.equity,
     });
     return this.pendingBid;
   }
@@ -569,6 +589,13 @@ class PB2Engine {
       if (this.pendingBid) watch.add(this.pendingBid.symbol);
       if (this.position) watch.add(this.position.symbol);
       for (const sig of ctx.rulebookSignals || []) if (sig.symbol) watch.add(sig.symbol);
+      if (Array.isArray(spyBars) && spyBars.length) {
+        const spot = Number(spyBars[spyBars.length - 1].close);
+        if (spot > 0) {
+          watch.add(this.tradeSymbol("call", spot));
+          watch.add(this.tradeSymbol("put", spot));
+        }
+      }
       for (const sym of watch) {
         const bar = ctx.getOptionBar(sym, min);
         if (bar) this.rememberOptionBar(sym, bar, min);
@@ -657,12 +684,27 @@ class PB2Engine {
     const spyClose = ind.c[idx];
     const vwap = ind.vwap[idx];
 
+    const resolveTradeMark = (tradeSym, fallbackMark) => {
+      if (typeof ctx.getOptionQuote === "function") {
+        const q = validQuote(ctx.getOptionQuote(tradeSym));
+        if (q && q.mid > 0) return q.mid;
+      }
+      const optBar = ctx.getOptionBar ? ctx.getOptionBar(tradeSym, min) : null;
+      if (optBar && Number(optBar.close) > 0) return Number(optBar.close);
+      if (!ctx.getOptionBar && !ctx.getOptionQuote) return fallbackMark ?? null;
+      return null;
+    };
+
     for (const sig of ctx.rulebookSignals || []) {
-      const sym = sig.symbol || buildOsiSymbol(this.day, sig.side, spyClose, this.cfg.SYMBOL);
-      const optBar = ctx.getOptionBar ? ctx.getOptionBar(sym, min) : null;
-      const markPx = sig.markPx ?? (optBar ? optBar.close : null);
+      // Matcher still watches pane strikes; execution uses the configured trade strike (ATM by default).
+      const paneSym = sig.symbol || null;
+      const sym = this.tradeSymbol(sig.side, spyClose);
+      // Prefer the trade contract's live quote/bar. Fall back to the matcher mark only when
+      // no live option feed is attached (mock tests) or the trade strike is the pane strike.
+      const fallbackMark = !ctx.getOptionBar && !ctx.getOptionQuote ? sig.markPx : paneSym === sym ? sig.markPx : null;
+      const markPx = resolveTradeMark(sym, fallbackMark);
       const optCloses = ctx.getOptionSeries ? ctx.getOptionSeries(sym) : (this.optSeries[sym] || []).map((b) => b.close);
-      const optEma9 = optCloses && optCloses.length ? emaSeries(optCloses, 9)[optCloses.length - 1] : sig.optEma9 ?? null;
+      const optEma9 = optCloses && optCloses.length ? emaSeries(optCloses, 9)[optCloses.length - 1] : null;
 
       const check = evaluateReversalFilters(
         {
@@ -710,9 +752,8 @@ class PB2Engine {
       if (!hit) continue;
       this.lastFlagBar[side] = idx;
 
-      const sym = buildOsiSymbol(this.day, side, spyClose, this.cfg.SYMBOL);
-      const optBar = ctx.getOptionBar ? ctx.getOptionBar(sym, min) : null;
-      const markPx = optBar && optBar.close > 0 ? optBar.close : null;
+      const sym = this.tradeSymbol(side, spyClose);
+      const markPx = resolveTradeMark(sym, null);
       const placed = await this.placeRestingBid({
         source: "pause_go_flag",
         side,
@@ -844,7 +885,9 @@ async function runCli() {
       live: cfg.LIVE,
       dryRun: cfg.DRY_RUN,
       killSwitch: cfg.KILL_SWITCH,
-      allocPct: cfg.ALLOC_PCT,
+      strikeMode: cfg.STRIKE_MODE,
+      allocPctExplicit: cfg.ALLOC_PCT_EXPLICIT,
+      allocPct: cfg.ALLOC_PCT_EXPLICIT ? cfg.ALLOC_PCT : null,
       maxOrderUsd: cfg.MAX_ORDER_USD,
       dailyGainLockPct: cfg.DAILY_GAIN_LOCK_PCT,
     })
@@ -864,12 +907,14 @@ async function runCli() {
     const vix = await fetchVixSnapshot();
     const rbExists = fs.existsSync(cfg.RULEBOOK_PATH);
     let brokerStatus = "not_configured";
+    let checkEquity = cfg.PAPER_START_EQUITY;
     if (pubMod && brokerMod && cfg.PUBLIC_API_SECRET) {
       const api = new pubMod.PublicAPI(cfg.PUBLIC_API_SECRET, { accountId: cfg.ACCOUNT_ID });
       await api.auth();
       const broker = new brokerMod.PublicBroker(api);
       const acct = await broker.setup();
       const bp = await broker.optionsBuyingPower();
+      if (Number.isFinite(bp) && bp > 0) checkEquity = bp;
       brokerStatus = { accountLast4: acct.account.slice(-4), optionsBuyingPower: bp };
     }
     console.log(
@@ -877,6 +922,10 @@ async function runCli() {
         {
           event: "pb2_check_ok",
           live: cfg.LIVE,
+          strikeMode: cfg.STRIKE_MODE,
+          allocPct: effectiveAllocPct(cfg, checkEquity),
+          allocPctExplicit: cfg.ALLOC_PCT_EXPLICIT,
+          equity: checkEquity,
           rulebookFound: rbExists,
           vibeCoreLoaded: !!vibeCoreMod,
           vix,
@@ -932,6 +981,16 @@ async function runCli() {
       engine.emit("reconcile_error", { err: String(err.message || err) });
     }
   }
+  console.log(
+    JSON.stringify({
+      event: "pb2_boot_sizing",
+      strikeMode: cfg.STRIKE_MODE,
+      allocPct: engine.effectiveAllocPct(),
+      allocPctExplicit: cfg.ALLOC_PCT_EXPLICIT,
+      equity: engine.equity,
+      maxOrderUsd: cfg.MAX_ORDER_USD,
+    })
+  );
 
   const matcher = createSignalMatcher(now.day, cfg, {
     historyBeforeFirstBar: now.minAfterOpen > cfg.ENTRY_START_MIN,
@@ -989,9 +1048,14 @@ async function runCli() {
           need.add(marksMod.osi(now.day, "C", pane.call, null, cfg.SYMBOL));
           need.add(marksMod.osi(now.day, "P", pane.put, null, cfg.SYMBOL));
         }
+        if (lastClose > 0) {
+          need.add(buildOsiSymbol(now.day, "call", lastClose, cfg.SYMBOL, cfg.STRIKE_MODE));
+          need.add(buildOsiSymbol(now.day, "put", lastClose, cfg.SYMBOL, cfg.STRIKE_MODE));
+        }
         if (engine.pendingBid) need.add(engine.pendingBid.symbol);
         if (engine.position) need.add(engine.position.symbol);
 
+        const quoteCache = {};
         if (api) {
           for (const sym of need) {
             try {
@@ -999,6 +1063,12 @@ async function runCli() {
             } catch (err) {
               engine.emit("opt_bars_error", { symbol: sym, err: String(err.message || err) });
             }
+          }
+          try {
+            const qmap = await api.quotes([...need], "OPTION");
+            for (const [sym, q] of Object.entries(qmap || {})) quoteCache[sym] = q;
+          } catch (err) {
+            engine.emit("opt_quotes_error", { err: String(err.message || err) });
           }
         }
 
@@ -1015,6 +1085,7 @@ async function runCli() {
           return publicBarToOhlc(bars[bars.length - 1]);
         };
         const getOptionSeries = (sym) => (optCache[sym] || []).map((b) => Number(b.close)).filter((x) => x > 0);
+        const getOptionQuote = (sym) => quoteCache[sym] || null;
 
         let rulebookSignals = [];
         if (matcher && spyPublic.length && marksMod) {
@@ -1024,6 +1095,7 @@ async function runCli() {
             paneOpt[marksMod.osi(now.day, "P", pane.put, null, cfg.SYMBOL)] = optCache[marksMod.osi(now.day, "P", pane.put, null, cfg.SYMBOL)] || [];
           }
           const B = spyBars.length - 1;
+          // Keep matcher on pane strikes so rulebook signals stay identical to the backtest.
           matcher.live.onBar(B, spyPublic, paneOpt, (sym) => optCache[sym] || null);
           rulebookSignals = matcher.drain(B).map((s) => {
             const bar = getOptionBar(s.symbol, B);
@@ -1050,6 +1122,7 @@ async function runCli() {
           rulebookSignals,
           getOptionBar,
           getOptionSeries,
+          getOptionQuote,
         });
         writeDailyArtifacts(engine, cfg.STATE_DIR);
         lastProcessedMin = t.minAfterOpen;
@@ -1073,6 +1146,7 @@ if (require.main === module) {
 module.exports = {
   PB2Engine,
   buildOsiSymbol,
+  strikeForMode,
   etNow,
   round2,
   roundOptionTick,
