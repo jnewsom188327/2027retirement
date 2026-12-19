@@ -1,0 +1,1976 @@
+{
+  "name": "Vibe trader rulebook",
+  "version": "2026-12-01 v2 (picked on all of Nov 3-30) · Dec 16: Swing Break 12-3 PM added, 2-loss day stop off · put_pane_trend_cvf added, put_pane_trend2 back (1 contract each) · Dec 16 close: SPY Public's 11 setups moved in (1 OTM, ran-hard ones sell +10%, trend ones trail), up to 2 trades open, swing_call back burner · Dec 16 close: one exit for every setup: +10% take-profit on every contract, break-even floor at +7% · Dec 16 night: 2+ contracts split (half +10%, rest rides the floor + trail)",
+  "built_from": "Every white dot, pane arrow and arrow on Nov 3 - Nov 30, 2026 (19 days: sell-offs, trend days up, chop), all days used to pick. Win = hit +10% before -25%. 1 strike out of the money, 0DTE SPY. Each setup needed 85%+ on 15+ trades over 6+ days.",
+  "mode": "dry_run",
+  "mode_note": "Set to live only when the user says so.",
+  "account": {
+    "size_pct_of_account": 0.5,
+    "size_note": "'full' = this share of the account; 'half' = half of it. 0.5 matches the current live Robinhood bot.",
+    "one_trade_at_a_time": true,
+    "strike": "1 OTM",
+    "expiry": "0DTE",
+    "entry_window": [
+      "09:45",
+      "13:00"
+    ],
+    "runner_max_minutes": 60,
+    "hard_close": "15:30"
+  },
+  "day_rules": {
+    "stop_after_losses": 99,
+    "stop_setup_after_its_first_loss": true,
+    "lock_gains": {
+      "after_day_gain_pct": 25,
+      "stop_if_gives_back_share": 0.333
+    },
+    "why": "Losses come in clusters: Nov 12 (big-move day, 4 losers across 3 setups) and Nov 25 after 11:58 (4 put pane losers in 50 min). Two strikes and done, and a setup that lost once sits out the rest of the day.",
+    "stop_after_losses_note": "Dec 16 (user: 'delete the two loss so we can swing break'): no day stop on losses (was 2). The sit-out after a setup's own loss and the gain lock are unchanged."
+  },
+  "readings": {
+    "price_action": [
+      "ran_hard (SPY moved $1.50+ against the trade in 15 min)",
+      "stalled (no new day high/low in 5 min)",
+      "shrinking (last 3 candle bodies under 0.8x the 10 before)",
+      "near_extreme",
+      "big_move_day",
+      "day_your_way",
+      "spy_30m_your_way"
+    ],
+    "trend": [
+      "trend_your_way (SPY trend line)",
+      "option_trend_your_way (option chart trend line)",
+      "strong_trend (SPY $0.30+ your way in 30 min and EMA13 $0.10+ past EMA34)",
+      "tl per minute: over/under the trend line, used for the runner"
+    ],
+    "background": [
+      "shade_ok (background not against you)",
+      "shade_your_way (background with you)"
+    ],
+    "vix_fix": [
+      "fg80 (fear/greed 80+ in the last 10 min)",
+      "vixfix_reversal",
+      "reversal",
+      "two_charts (call and put charts agree)",
+      "pane_with"
+    ],
+    "ttm": [
+      "ttm_deep_curl",
+      "ttm_fast",
+      "other_curling"
+    ],
+    "marks": [
+      "first_of_kind",
+      "first_dots",
+      "dot_before (a dot printed shortly before)",
+      "x_printed",
+      "busy",
+      "pegged",
+      "not_stretched",
+      "under_3 (contract under $3)",
+      "swing_run (Swing Break only: SPY ran $1.00-3.50 against the trade in the 15 min before)"
+    ]
+  },
+  "setups": [
+    {
+      "id": "call_pane_vf",
+      "name": "Call-chart pane calls · Vix Fix reversal",
+      "trigger": {
+        "mark": "pane arrow",
+        "chart": "call",
+        "side": "call"
+      },
+      "require": [
+        "vixfix_reversal"
+      ],
+      "window": [
+        "09:45",
+        "13:00"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "first_green_close",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 10
+      },
+      "size": {
+        "base": "full"
+      },
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "evidence": "17 trades over 10 days, Nov 3-30: won 88%, avg +12.5% Exit: all out at +10% (quick exits free the account for the next setup).",
+      "entry_note": "Dec 10 (user approved): wait for the first green 1-min close instead of a 5%-under bid. Replay 1 contract, 2 open, Dec 1-9: $920 -> $1,067, 10/16 -> 17/21 won; both call_pane_vf stops (Dec 1, Dec 8) become +10%."
+    },
+    {
+      "id": "spy_pane_call_vf",
+      "name": "SPY pane calls · Vix Fix reversal",
+      "trigger": {
+        "mark": "pane arrow",
+        "chart": "SPY",
+        "side": "call"
+      },
+      "require": [
+        "vixfix_reversal"
+      ],
+      "window": [
+        "09:45",
+        "13:00"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "first_green_close",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 10
+      },
+      "size": {
+        "base": "full"
+      },
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "evidence": "15 trades over 9 days, Nov 3-30: won 93%, avg +14.9% Exit: all out at +10% (quick exits free the account for the next setup).",
+      "entry_note": "Dec 10 (user approved): wait for the first green 1-min close instead of a 5%-under bid. Replay 1 contract, 2 open, Dec 1-9: $920 -> $1,067, 10/16 -> 17/21 won; both call_pane_vf stops (Dec 1, Dec 8) become +10%."
+    },
+    {
+      "id": "dot_put_runfg",
+      "name": "White dot puts · ran hard + fear/greed 80+",
+      "trigger": {
+        "mark": "white dot",
+        "side": "put"
+      },
+      "require": [
+        "ran_hard",
+        "fg80"
+      ],
+      "window": [
+        "09:45",
+        "13:00"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "at_mark",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 10
+      },
+      "size": {
+        "base": "full"
+      },
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "evidence": "25 trades over 12 days, Nov 3-30: won 80%, avg +9.9% Exit: all out at +10% (quick exits free the account for the next setup)."
+    },
+    {
+      "id": "dot_put_stall",
+      "name": "White dot puts · stalled + first dots",
+      "trigger": {
+        "mark": "white dot",
+        "side": "put"
+      },
+      "require": [
+        "stalled",
+        "first_dots"
+      ],
+      "window": [
+        "09:45",
+        "13:00"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "at_mark",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 10
+      },
+      "size": {
+        "base": "full"
+      },
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "evidence": "26 trades over 11 days, Nov 3-30: won 77%, avg +7.5% Exit: all out at +10% (quick exits free the account for the next setup)."
+    },
+    {
+      "id": "dot_call_curl",
+      "name": "White dot calls · background OK + SPY 30 min your way · dip then curl",
+      "trigger": {
+        "mark": "white dot",
+        "side": "call"
+      },
+      "require": [
+        "shade_ok",
+        "spy_30m_your_way"
+      ],
+      "window": [
+        "09:45",
+        "13:00"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "dip_then_green",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 15
+      },
+      "size": {
+        "base": "full"
+      },
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "evidence": "17 trades over 11 days, Nov 3-30: won 94%, avg +7.9% Exit: all out at +10% (quick exits free the account for the next setup)."
+    },
+    {
+      "id": "spy_pane_put_rev",
+      "name": "SPY pane puts · reversal · first green close",
+      "trigger": {
+        "mark": "pane arrow",
+        "chart": "SPY",
+        "side": "put"
+      },
+      "require": [
+        "reversal"
+      ],
+      "window": [
+        "09:45",
+        "13:00"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "first_green_close",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 10
+      },
+      "size": {
+        "base": "full"
+      },
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "evidence": "25 trades over 13 days, Nov 3-30: won 80%, avg +9.9% Exit: all out at +10% (quick exits free the account for the next setup)."
+    },
+    {
+      "id": "put_pane_rev",
+      "name": "Put-chart pane puts · reversal + both charts agree · first green close",
+      "trigger": {
+        "mark": "pane arrow",
+        "chart": "put",
+        "side": "put"
+      },
+      "require": [
+        "reversal",
+        "two_charts"
+      ],
+      "window": [
+        "09:45",
+        "13:00"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "first_green_close",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 10
+      },
+      "size": {
+        "base": "full"
+      },
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "evidence": "24 trades over 12 days, Nov 3-30: won 79%, avg +9.6% Exit: all out at +10% (quick exits free the account for the next setup)."
+    },
+    {
+      "id": "arrow_call_stall",
+      "name": "Arrow calls · stalled + pane with it · first green close",
+      "trigger": {
+        "mark": "arrow",
+        "side": "call"
+      },
+      "require": [
+        "stalled",
+        "pane_with"
+      ],
+      "window": [
+        "09:45",
+        "13:00"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "first_green_close",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 10
+      },
+      "size": {
+        "base": "full"
+      },
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "evidence": "16 trades over 9 days, Nov 3-30: won 100%, avg +10.0% Exit: all out at +10% (quick exits free the account for the next setup)."
+    },
+    {
+      "id": "call_pane_trend",
+      "name": "Call-chart pane calls · strong trend + background OK",
+      "trigger": {
+        "mark": "pane arrow",
+        "chart": "call",
+        "side": "call"
+      },
+      "require": [
+        "shade_ok",
+        "strong_trend"
+      ],
+      "window": [
+        "09:45",
+        "13:00"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "first_green_close",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 10
+      },
+      "size": {
+        "base": "full"
+      },
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "evidence": "Nov 3-Dec 1 on their own: SPY 26/28 (93%), QQQ 32/34 (94%). Account with the current setups: 13/14 SPY, 20/21 QQQ.",
+      "added": "2026-12-02 (with-trend; held on SPY and QQQ)"
+    },
+    {
+      "id": "dot_put_trend_fg",
+      "name": "White dot puts · trend your way + fear/greed 80+",
+      "trigger": {
+        "mark": "white dot",
+        "side": "put"
+      },
+      "require": [
+        "trend_your_way",
+        "fg80"
+      ],
+      "window": [
+        "09:45",
+        "13:00"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "dip_then_green",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 15
+      },
+      "size": {
+        "base": "full"
+      },
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "evidence": "On their own: SPY 16/17 (94%), QQQ 17/18 (94%). Account: 10/10 SPY, 7/7 QQQ.",
+      "added": "2026-12-02 (with-trend; held on SPY and QQQ)"
+    },
+    {
+      "id": "dot_put_strong",
+      "name": "White dot puts · strong trend",
+      "trigger": {
+        "mark": "white dot",
+        "side": "put"
+      },
+      "require": [
+        "strong_trend"
+      ],
+      "window": [
+        "09:45",
+        "13:00"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "dip_then_green",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 15
+      },
+      "size": {
+        "base": "full"
+      },
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "evidence": "On their own: SPY 13/14 (93%), QQQ 16/16 (100%).",
+      "added": "2026-12-02 (with-trend; held on SPY and QQQ)"
+    },
+    {
+      "id": "put_pane_trend2",
+      "name": "Put-chart pane puts · trend your way + both charts agree",
+      "trigger": {
+        "mark": "pane arrow",
+        "chart": "put",
+        "side": "put"
+      },
+      "require": [
+        "trend_your_way",
+        "two_charts"
+      ],
+      "window": [
+        "09:45",
+        "13:00"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "bid_under",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 5
+      },
+      "size": {
+        "base": "full",
+        "max_contracts": 1
+      },
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "evidence": "On their own: SPY 19/21 (90%), QQQ 28/32 (88%). Account: 10/12 SPY, 9/11 QQQ.",
+      "added": "2026-12-02 (with-trend; held on SPY and QQQ)",
+      "back_on": "2026-12-16 at 1 contract: 49/51 (96%) all saved days, 10 of the last 10"
+    },
+    {
+      "id": "spy_pane_put_strong",
+      "name": "SPY pane puts · strong trend + both charts agree",
+      "trigger": {
+        "mark": "pane arrow",
+        "chart": "SPY",
+        "side": "put"
+      },
+      "require": [
+        "strong_trend",
+        "two_charts"
+      ],
+      "window": [
+        "09:45",
+        "13:00"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "bid_under",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 5
+      },
+      "size": {
+        "base": "full"
+      },
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "evidence": "On their own: SPY 13/15 (87%), QQQ 17/19 (89%).",
+      "added": "2026-12-02 (with-trend; held on SPY and QQQ)"
+    },
+    {
+      "id": "dot_put_shrink_day",
+      "name": "White dot puts · candles shrinking + day going your way",
+      "trigger": {
+        "mark": "white dot",
+        "side": "put"
+      },
+      "require": [
+        "shrinking",
+        "day_your_way"
+      ],
+      "window": [
+        "09:45",
+        "13:00"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "dip_then_green",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 15
+      },
+      "size": {
+        "base": "full"
+      },
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "evidence": "SPY Nov 3-Dec 7 on its own: 26/28 (93%), 13 days, last 10 10/10; in the account 12/14. QQQ: 20/21 (95%), last 10 10/10.",
+      "added": "2026-12-08 (user approved; held on SPY and QQQ)"
+    },
+    {
+      "id": "put_pane_strong_cvf",
+      "name": "Put-chart pane puts · strong trend + Clean VF not against · first green close",
+      "trigger": {
+        "mark": "pane arrow",
+        "chart": "put",
+        "side": "put"
+      },
+      "require": [
+        "strong_trend",
+        "cvf_ok"
+      ],
+      "window": [
+        "09:45",
+        "13:00"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "first_green_close",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 10
+      },
+      "evidence": "Log-only from Dec 2: 14/16 new trades (Dec 14 3/3); 24/26 before.",
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "size": {
+        "base": "full",
+        "max_contracts": 2
+      },
+      "added": "2026-12-15 (user: 'add it all live ... 1 contract only, we can turn it off later')"
+    },
+    {
+      "id": "put_pane_strong_dot_rh",
+      "name": "Put-chart pane puts · strong trend + a dot before · at the mark",
+      "trigger": {
+        "mark": "pane arrow",
+        "chart": "put",
+        "side": "put"
+      },
+      "require": [
+        "strong_trend",
+        "dot_before"
+      ],
+      "window": [
+        "09:45",
+        "13:00"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "at_mark",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 0
+      },
+      "evidence": "Review scan Dec 14: 18/19 (95%), 10 days, last 10 9/10 (picked on the same days). SPY Public's put_pane_strong_dot: 13/13 in Dec on the bars, 2/2 live.",
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "size": {
+        "base": "full",
+        "max_contracts": 2
+      },
+      "added": "2026-12-15 (user: 'add it all live ... 1 contract only, we can turn it off later')"
+    },
+    {
+      "id": "swing_call",
+      "name": "Swing Break calls · 12-3 PM · SPY ran $1-3.50 against · 1 ITM · 5% bid · trail from +10%, -50%",
+      "trigger": {
+        "mark": "swing break",
+        "side": "call"
+      },
+      "require": [
+        "swing_run"
+      ],
+      "window": [
+        "12:00",
+        "14:30"
+      ],
+      "veto": [],
+      "strike": "i1",
+      "entry": {
+        "type": "bid_under",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 5
+      },
+      "evidence": "Edge Stress Test, Nov 19 - Dec 15 (18 days): 47 trades at 1 ITM, 87% won, +6.7% avg (95% range +1.6% to +11.8%) on this exit. In the Robinhood account (one trade at a time, 50%): $2,576 -> $7,061; 44 of 57 marks come after 1 PM, 7 land while another trade is open.",
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "size": {
+        "base": "full",
+        "max_contracts": 1
+      },
+      "added": "2026-12-16 (user: 'Yes. Add it please.' then '1 contract please.'): 1 contract until proven"
+    },
+    {
+      "id": "swing_put",
+      "name": "Swing Break puts · 12-3 PM · SPY ran $1-3.50 against · 1 ITM · 5% bid · trail from +10%, -50%",
+      "trigger": {
+        "mark": "swing break",
+        "side": "put"
+      },
+      "require": [
+        "swing_run"
+      ],
+      "window": [
+        "12:00",
+        "14:30"
+      ],
+      "veto": [],
+      "strike": "i1",
+      "entry": {
+        "type": "bid_under",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 5
+      },
+      "evidence": "Edge Stress Test, Nov 19 - Dec 15 (18 days): 47 trades at 1 ITM, 87% won, +6.7% avg (95% range +1.6% to +11.8%) on this exit. In the Robinhood account (one trade at a time, 50%): $2,576 -> $7,061; 44 of 57 marks come after 1 PM, 7 land while another trade is open.",
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "size": {
+        "base": "full",
+        "max_contracts": 1
+      },
+      "added": "2026-12-16 (user: 'Yes. Add it please.' then '1 contract please.'): 1 contract until proven"
+    },
+    {
+      "id": "put_pane_trend_cvf",
+      "name": "Put-chart pane puts · trend line your way + Clean VF not against · first green close",
+      "trigger": {
+        "mark": "pane arrow",
+        "chart": "put",
+        "side": "put"
+      },
+      "require": [
+        "trend_your_way",
+        "cvf_ok"
+      ],
+      "window": [
+        "09:45",
+        "13:00"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "first_green_close",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 10
+      },
+      "evidence": "Log-only from Dec 2: 26/30 new trades (87%, likely 70-95%); 39/41 before Dec 2.",
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "size": {
+        "base": "full",
+        "max_contracts": 1
+      },
+      "added": "2026-12-16 (user: \"Put whatever is efficient live please. We need lots of variables that work.\"): 1 contract until proven"
+    },
+    {
+      "id": "rs_dot_call",
+      "name": "White dot calls · ran hard + stalled",
+      "trigger": {
+        "mark": "white dot",
+        "side": "call"
+      },
+      "require": [
+        "ran_hard",
+        "stalled"
+      ],
+      "window": [
+        "09:45",
+        "14:30"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "bid_under",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 5
+      },
+      "size": {
+        "base": "full"
+      },
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "evidence": "Hub study Dec 11 (SPY Nov 3-Dec 10, any mark, ran hard + stalled, 5% bid, near the money or the deepest strike half the account affords, ratchet): $270 at half the pot -> $128,487, 130/144 won, worst drop -61%; Nov 3-19 $270 -> $13,016, Nov 20-Dec 10 $270 -> $1,704, Dec $270 -> $655. On the saved minute bars (fills at the bar), not live.",
+      "added": "2026-12-11 (user: SPY on Public, max growth) · Dec 16 close: moved into the Robinhood bot (user: \"combine all to Robinhood so it can trade all of it\")",
+      "strike_note": "Traded on the mark's 1-OTM contract like every Robinhood setup (on Public it took the first strike priced $1.50 or less)."
+    },
+    {
+      "id": "rs_dot_put",
+      "name": "White dot puts · ran hard + stalled",
+      "trigger": {
+        "mark": "white dot",
+        "side": "put"
+      },
+      "require": [
+        "ran_hard",
+        "stalled"
+      ],
+      "window": [
+        "09:45",
+        "14:30"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "bid_under",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 5
+      },
+      "size": {
+        "base": "full"
+      },
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "evidence": "Hub study Dec 11 (SPY Nov 3-Dec 10, any mark, ran hard + stalled, 5% bid, near the money or the deepest strike half the account affords, ratchet): $270 at half the pot -> $128,487, 130/144 won, worst drop -61%; Nov 3-19 $270 -> $13,016, Nov 20-Dec 10 $270 -> $1,704, Dec $270 -> $655. On the saved minute bars (fills at the bar), not live.",
+      "added": "2026-12-11 (user: SPY on Public, max growth) · Dec 16 close: moved into the Robinhood bot (user: \"combine all to Robinhood so it can trade all of it\")",
+      "strike_note": "Traded on the mark's 1-OTM contract like every Robinhood setup (on Public it took the first strike priced $1.50 or less)."
+    },
+    {
+      "id": "rs_arrow_call",
+      "name": "Arrow calls · ran hard + stalled",
+      "trigger": {
+        "mark": "arrow",
+        "side": "call"
+      },
+      "require": [
+        "ran_hard",
+        "stalled"
+      ],
+      "window": [
+        "09:45",
+        "14:30"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "bid_under",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 5
+      },
+      "size": {
+        "base": "full"
+      },
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "evidence": "Hub study Dec 11 (SPY Nov 3-Dec 10, any mark, ran hard + stalled, 5% bid, near the money or the deepest strike half the account affords, ratchet): $270 at half the pot -> $128,487, 130/144 won, worst drop -61%; Nov 3-19 $270 -> $13,016, Nov 20-Dec 10 $270 -> $1,704, Dec $270 -> $655. On the saved minute bars (fills at the bar), not live.",
+      "added": "2026-12-11 (user: SPY on Public, max growth) · Dec 16 close: moved into the Robinhood bot (user: \"combine all to Robinhood so it can trade all of it\")",
+      "strike_note": "Traded on the mark's 1-OTM contract like every Robinhood setup (on Public it took the first strike priced $1.50 or less)."
+    },
+    {
+      "id": "rs_arrow_put",
+      "name": "Arrow puts · ran hard + stalled",
+      "trigger": {
+        "mark": "arrow",
+        "side": "put"
+      },
+      "require": [
+        "ran_hard",
+        "stalled"
+      ],
+      "window": [
+        "09:45",
+        "14:30"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "bid_under",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 5
+      },
+      "size": {
+        "base": "full"
+      },
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "evidence": "Hub study Dec 11 (SPY Nov 3-Dec 10, any mark, ran hard + stalled, 5% bid, near the money or the deepest strike half the account affords, ratchet): $270 at half the pot -> $128,487, 130/144 won, worst drop -61%; Nov 3-19 $270 -> $13,016, Nov 20-Dec 10 $270 -> $1,704, Dec $270 -> $655. On the saved minute bars (fills at the bar), not live.",
+      "added": "2026-12-11 (user: SPY on Public, max growth) · Dec 16 close: moved into the Robinhood bot (user: \"combine all to Robinhood so it can trade all of it\")",
+      "strike_note": "Traded on the mark's 1-OTM contract like every Robinhood setup (on Public it took the first strike priced $1.50 or less)."
+    },
+    {
+      "id": "rs_pane_call",
+      "name": "Pane arrow calls (any chart) · ran hard + stalled",
+      "trigger": {
+        "mark": "pane arrow",
+        "side": "call"
+      },
+      "require": [
+        "ran_hard",
+        "stalled"
+      ],
+      "window": [
+        "09:45",
+        "14:30"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "bid_under",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 5
+      },
+      "size": {
+        "base": "full",
+        "max_contracts": 1
+      },
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "evidence": "Hub study Dec 11 (SPY Nov 3-Dec 10, any mark, ran hard + stalled, 5% bid, near the money or the deepest strike half the account affords, ratchet): $270 at half the pot -> $128,487, 130/144 won, worst drop -61%; Nov 3-19 $270 -> $13,016, Nov 20-Dec 10 $270 -> $1,704, Dec $270 -> $655. On the saved minute bars (fills at the bar), not live.",
+      "added": "2026-12-11 (user: SPY on Public, max growth) · Dec 16 close: moved into the Robinhood bot (user: \"combine all to Robinhood so it can trade all of it\")",
+      "strike_note": "Traded on the mark's 1-OTM contract like every Robinhood setup (on Public it took the first strike priced $1.50 or less)."
+    },
+    {
+      "id": "rs_pane_put",
+      "name": "Pane arrow puts (any chart) · ran hard + stalled",
+      "trigger": {
+        "mark": "pane arrow",
+        "side": "put"
+      },
+      "require": [
+        "ran_hard",
+        "stalled"
+      ],
+      "window": [
+        "09:45",
+        "14:30"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "bid_under",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 5
+      },
+      "size": {
+        "base": "full",
+        "max_contracts": 1
+      },
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "evidence": "Hub study Dec 11 (SPY Nov 3-Dec 10, any mark, ran hard + stalled, 5% bid, near the money or the deepest strike half the account affords, ratchet): $270 at half the pot -> $128,487, 130/144 won, worst drop -61%; Nov 3-19 $270 -> $13,016, Nov 20-Dec 10 $270 -> $1,704, Dec $270 -> $655. On the saved minute bars (fills at the bar), not live.",
+      "added": "2026-12-11 (user: SPY on Public, max growth) · Dec 16 close: moved into the Robinhood bot (user: \"combine all to Robinhood so it can trade all of it\")",
+      "strike_note": "Traded on the mark's 1-OTM contract like every Robinhood setup (on Public it took the first strike priced $1.50 or less)."
+    },
+    {
+      "id": "put_pane_strong_dot",
+      "name": "Pane arrow puts (either chart) · strong trend + a dot before",
+      "trigger": {
+        "mark": "pane arrow",
+        "side": "put"
+      },
+      "require": [
+        "strong_trend",
+        "dot_before"
+      ],
+      "window": [
+        "09:45",
+        "14:30"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "bid_under",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 5
+      },
+      "size": {
+        "base": "full"
+      },
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "hold_min": 120,
+        "cut_if_not_green_by_min": null,
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "evidence": "Nov 3-Dec 11, SPY Public rules (5% bid, ratchet, one at a time): 14 trades, 14 won, +14.6%/trade; account +$204 net at 1 contract ($2,249 -> $2,441), pushes out 4 (3 won); both halves better. Found on SPY (16/16) and QQQ (15/16) at +10/-25.",
+      "added": "2026-12-12 (user: 'add it') · Dec 16 close: moved into the Robinhood bot (user: \"combine all to Robinhood so it can trade all of it\")",
+      "strike_note": "Traded on the mark's 1-OTM contract like every Robinhood setup (on Public it took the first strike priced $1.50 or less)."
+    },
+    {
+      "id": "dot_put_trend_fg_pub",
+      "name": "White dot puts · trend line your way + fear/greed 80+ · dip then green",
+      "trigger": {
+        "mark": "white dot",
+        "side": "put"
+      },
+      "require": [
+        "trend_your_way",
+        "fg80"
+      ],
+      "window": [
+        "09:45",
+        "14:30"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "dip_then_green",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 15
+      },
+      "evidence": "Review scan Dec 14: 33/33, 17 days, last 10 10/10 (picked on the same days).",
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "hold_min": 120,
+        "cut_if_not_green_by_min": null,
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "size": {
+        "base": "full",
+        "max_contracts": 2
+      },
+      "added": "2026-12-15 (user: 'add it all live ... 1 contract only, we can turn it off later') · Dec 16 close: moved into the Robinhood bot (user: \"combine all to Robinhood so it can trade all of it\")",
+      "strike_note": "Traded on the mark's 1-OTM contract like every Robinhood setup (on Public it took the first strike priced $1.50 or less)."
+    },
+    {
+      "id": "spy_pane_call_otw",
+      "name": "SPY pane calls · option chart trending your way · dip then green",
+      "trigger": {
+        "mark": "pane arrow",
+        "chart": "SPY",
+        "side": "call"
+      },
+      "require": [
+        "option_trend_your_way"
+      ],
+      "window": [
+        "09:45",
+        "14:30"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "dip_then_green",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 15
+      },
+      "evidence": "Review scan Dec 14: 24/24, 12 days, last 10 10/10 (picked on the same days).",
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "hold_min": 120,
+        "cut_if_not_green_by_min": null,
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "size": {
+        "base": "full",
+        "max_contracts": 1
+      },
+      "added": "2026-12-15 (user: 'add it all live ... 1 contract only, we can turn it off later') · Dec 16 close: moved into the Robinhood bot (user: \"combine all to Robinhood so it can trade all of it\")",
+      "strike_note": "Traded on the mark's 1-OTM contract like every Robinhood setup (on Public it took the first strike priced $1.50 or less)."
+    },
+    {
+      "id": "dot_put_ranhard_fg_pub",
+      "name": "White dot puts · SPY ran hard + fear/greed 80+ · dip then green",
+      "trigger": {
+        "mark": "white dot",
+        "side": "put"
+      },
+      "require": [
+        "ran_hard",
+        "fg80"
+      ],
+      "window": [
+        "09:45",
+        "14:30"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "dip_then_green",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 15
+      },
+      "evidence": "Review scan Dec 15: 52/52, 19 days, last 10 10/10, adds 10 trades the current setups miss (picked on the same days).",
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "size": {
+        "base": "full",
+        "max_contracts": 1
+      },
+      "added": "2026-12-16 (user: \"Put whatever is efficient live please. We need lots of variables that work.\"): 1 contract until proven · Dec 16 close: moved into the Robinhood bot (user: \"combine all to Robinhood so it can trade all of it\")",
+      "strike_note": "Traded on the mark's 1-OTM contract like every Robinhood setup (on Public it took the first strike priced $1.50 or less)."
+    },
+    {
+      "id": "put_pane_vfrev_two_pub",
+      "name": "Put-chart pane puts · Vix Fix reversal + both charts · first green close",
+      "trigger": {
+        "mark": "pane arrow",
+        "chart": "put",
+        "side": "put"
+      },
+      "require": [
+        "vixfix_reversal",
+        "two_charts"
+      ],
+      "window": [
+        "09:45",
+        "14:30"
+      ],
+      "veto": [],
+      "entry": {
+        "type": "first_green_close",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 10
+      },
+      "evidence": "Review scan Dec 15: 39/39, 18 days, last 10 10/10, adds 10 trades the current setups miss (picked on the same days).",
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "hold_min": 120,
+        "cut_if_not_green_by_min": null,
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "size": {
+        "base": "full",
+        "max_contracts": 2
+      },
+      "added": "2026-12-16 (user: \"Put whatever is efficient live please. We need lots of variables that work.\"): 1 contract until proven · Dec 16 close: moved into the Robinhood bot (user: \"combine all to Robinhood so it can trade all of it\")",
+      "strike_note": "Traded on the mark's 1-OTM contract like every Robinhood setup (on Public it took the first strike priced $1.50 or less)."
+    },
+    {
+      "id": "go_pane_call",
+      "name": "pane arrows (calls) · ran hard, not stalled yet · first green close",
+      "trigger": {
+        "mark": "pane arrow",
+        "side": "call"
+      },
+      "require": [
+        "ran_hard"
+      ],
+      "window": [
+        "09:45",
+        "14:30"
+      ],
+      "veto": [
+        "stalled"
+      ],
+      "entry": {
+        "type": "first_green_close",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 10
+      },
+      "evidence": "Variable scan Dec 1-16 (first green close, +10/-25): ran_hard and not stalled 43/44 (98%, 88-100%), avg +9.2%, 7 days; 43 of 44 on no live setup. In-sample: picked from ~100 readings on 9 days. At the mark price 35/44 (80%).",
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "size": {
+        "base": "full",
+        "max_contracts": 1
+      },
+      "added": "2026-12-18 (user: 'Put it live. At 1.')"
+    },
+    {
+      "id": "go_pane_put",
+      "name": "pane arrows (puts) · ran hard, not stalled yet · first green close",
+      "trigger": {
+        "mark": "pane arrow",
+        "side": "put"
+      },
+      "require": [
+        "ran_hard"
+      ],
+      "window": [
+        "09:45",
+        "14:30"
+      ],
+      "veto": [
+        "stalled"
+      ],
+      "entry": {
+        "type": "first_green_close",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 10
+      },
+      "evidence": "Variable scan Dec 1-16 (first green close, +10/-25): ran_hard and not stalled 43/44 (98%, 88-100%), avg +9.2%, 7 days; 43 of 44 on no live setup. In-sample: picked from ~100 readings on 9 days. At the mark price 35/44 (80%).",
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "size": {
+        "base": "full",
+        "max_contracts": 1
+      },
+      "added": "2026-12-18 (user: 'Put it live. At 1.')"
+    },
+    {
+      "id": "go_dot_call",
+      "name": "white dots (calls) · ran hard, not stalled yet · first green close",
+      "trigger": {
+        "mark": "white dot",
+        "side": "call"
+      },
+      "require": [
+        "ran_hard"
+      ],
+      "window": [
+        "09:45",
+        "14:30"
+      ],
+      "veto": [
+        "stalled"
+      ],
+      "entry": {
+        "type": "first_green_close",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 10
+      },
+      "evidence": "Variable scan Dec 1-16 (first green close, +10/-25): ran_hard and not stalled 43/44 (98%, 88-100%), avg +9.2%, 7 days; 43 of 44 on no live setup. In-sample: picked from ~100 readings on 9 days. At the mark price 35/44 (80%).",
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "size": {
+        "base": "full",
+        "max_contracts": 1
+      },
+      "added": "2026-12-18 (user: 'Put it live. At 1.')"
+    },
+    {
+      "id": "go_dot_put",
+      "name": "white dots (puts) · ran hard, not stalled yet · first green close",
+      "trigger": {
+        "mark": "white dot",
+        "side": "put"
+      },
+      "require": [
+        "ran_hard"
+      ],
+      "window": [
+        "09:45",
+        "14:30"
+      ],
+      "veto": [
+        "stalled"
+      ],
+      "entry": {
+        "type": "first_green_close",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 10
+      },
+      "evidence": "Variable scan Dec 1-16 (first green close, +10/-25): ran_hard and not stalled 43/44 (98%, 88-100%), avg +9.2%, 7 days; 43 of 44 on no live setup. In-sample: picked from ~100 readings on 9 days. At the mark price 35/44 (80%).",
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "size": {
+        "base": "full",
+        "max_contracts": 1
+      },
+      "added": "2026-12-18 (user: 'Put it live. At 1.')"
+    },
+    {
+      "id": "go_pane_call_bid",
+      "name": "pane arrows (calls) · ran hard, not stalled yet · 5% bid under the mark",
+      "trigger": {
+        "mark": "pane arrow",
+        "side": "call"
+      },
+      "require": [
+        "ran_hard"
+      ],
+      "window": [
+        "09:45",
+        "14:30"
+      ],
+      "veto": [
+        "stalled"
+      ],
+      "entry": {
+        "type": "bid_under",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 5
+      },
+      "evidence": "Variable scan Dec 1-16 (5% bid, +10/-25): ran_hard and not stalled 31/31 filled (100%, 89-100%), 13 of 44 marks never filled. In-sample.",
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "size": {
+        "base": "full",
+        "max_contracts": 1
+      },
+      "added": "2026-12-18 (user: 'add the 5% dip. Live.') Same mark as the go_* first-green setup: whichever entry comes first takes the contract."
+    },
+    {
+      "id": "go_pane_put_bid",
+      "name": "pane arrows (puts) · ran hard, not stalled yet · 5% bid under the mark",
+      "trigger": {
+        "mark": "pane arrow",
+        "side": "put"
+      },
+      "require": [
+        "ran_hard"
+      ],
+      "window": [
+        "09:45",
+        "14:30"
+      ],
+      "veto": [
+        "stalled"
+      ],
+      "entry": {
+        "type": "bid_under",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 5
+      },
+      "evidence": "Variable scan Dec 1-16 (5% bid, +10/-25): ran_hard and not stalled 31/31 filled (100%, 89-100%), 13 of 44 marks never filled. In-sample.",
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "size": {
+        "base": "full",
+        "max_contracts": 1
+      },
+      "added": "2026-12-18 (user: 'add the 5% dip. Live.') Same mark as the go_* first-green setup: whichever entry comes first takes the contract."
+    },
+    {
+      "id": "go_dot_call_bid",
+      "name": "white dots (calls) · ran hard, not stalled yet · 5% bid under the mark",
+      "trigger": {
+        "mark": "white dot",
+        "side": "call"
+      },
+      "require": [
+        "ran_hard"
+      ],
+      "window": [
+        "09:45",
+        "14:30"
+      ],
+      "veto": [
+        "stalled"
+      ],
+      "entry": {
+        "type": "bid_under",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 5
+      },
+      "evidence": "Variable scan Dec 1-16 (5% bid, +10/-25): ran_hard and not stalled 31/31 filled (100%, 89-100%), 13 of 44 marks never filled. In-sample.",
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "size": {
+        "base": "full",
+        "max_contracts": 1
+      },
+      "added": "2026-12-18 (user: 'add the 5% dip. Live.') Same mark as the go_* first-green setup: whichever entry comes first takes the contract."
+    },
+    {
+      "id": "go_dot_put_bid",
+      "name": "white dots (puts) · ran hard, not stalled yet · 5% bid under the mark",
+      "trigger": {
+        "mark": "white dot",
+        "side": "put"
+      },
+      "require": [
+        "ran_hard"
+      ],
+      "window": [
+        "09:45",
+        "14:30"
+      ],
+      "veto": [
+        "stalled"
+      ],
+      "entry": {
+        "type": "bid_under",
+        "dip_pct": 5,
+        "under_pct": 5,
+        "wait_max_min": 5
+      },
+      "evidence": "Variable scan Dec 1-16 (5% bid, +10/-25): ran_hard and not stalled 31/31 filled (100%, 89-100%), 13 of 44 marks never filled. In-sample.",
+      "exit": {
+        "stop_pct": 50,
+        "trim": {
+          "at_pct": 10,
+          "share": 1
+        },
+        "cut_if_not_green_by_min": null,
+        "hold_min": 120,
+        "ratchet": {
+          "arm_pct": 10,
+          "step_pct": 5,
+          "cut_min": 30,
+          "no_split": false,
+          "be_pct": 7,
+          "take_all_pct": 10,
+          "split_at_q": 2
+        },
+        "floor_note": "Dec 16 close (user: \"Go with 2\"): 1 contract = rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell, the rest rides: break-even floor from +7%, +5% locked once the half sells or the bid is +10%, then 5 under each new 5% high (broker stop order under the runner). -50% stop until +7%; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+      },
+      "size": {
+        "base": "full",
+        "max_contracts": 1
+      },
+      "added": "2026-12-18 (user: 'add the 5% dip. Live.') Same mark as the go_* first-green setup: whichever entry comes first takes the contract."
+    }
+  ],
+  "priority": [
+    "call_pane_vf",
+    "spy_pane_call_vf",
+    "dot_put_runfg",
+    "dot_put_stall",
+    "dot_call_curl",
+    "put_pane_rev",
+    "spy_pane_put_rev",
+    "arrow_call_stall",
+    "call_pane_trend",
+    "dot_put_trend_fg",
+    "dot_put_strong",
+    "put_pane_trend2",
+    "spy_pane_put_strong",
+    "dot_put_shrink_day",
+    "put_pane_strong_cvf",
+    "put_pane_strong_dot_rh",
+    "swing_call",
+    "swing_put",
+    "put_pane_trend_cvf",
+    "rs_dot_call",
+    "rs_dot_put",
+    "rs_arrow_call",
+    "rs_arrow_put",
+    "rs_pane_call",
+    "rs_pane_put",
+    "put_pane_strong_dot",
+    "dot_put_trend_fg_pub",
+    "spy_pane_call_otw",
+    "dot_put_ranhard_fg_pub",
+    "put_pane_vfrev_two_pub",
+    "go_pane_call",
+    "go_pane_put",
+    "go_dot_call",
+    "go_dot_put",
+    "go_pane_call_bid",
+    "go_pane_put_bid",
+    "go_dot_call_bid",
+    "go_dot_put_bid"
+  ],
+  "priority_note": "If two setups fire in the same minute, take the first in this list. The with-trend setups (added Dec 2) come after the reversal setups.",
+  "not_traded": {
+    "arrow puts": "Best combo 78%.",
+    "everything at the mark with no readings": "61-71% on every trigger."
+  },
+  "log_every_mark": {
+    "why": "Every mark gets logged, taken or skipped, with everything below, so the nightly review can re-score and adjust.",
+    "fields": [
+      "every reading above, at the mark and each minute after",
+      "pane background color each minute (SPY, call and put charts)",
+      "over/under the trend line each minute (SPY and option chart)",
+      "Vix Fix value and ATR Vix Fix value (SPY, call and put charts)",
+      "TTM squeeze on/off and momentum value",
+      "GEX: net gamma sign, zero-gamma level, call wall, put wall, distance from each",
+      "flow: call vs put volume and premium in the last 5 and 15 min, at and near the money",
+      "VIX and VIX1D",
+      "contract bid, ask and spread at entry and exit",
+      "which setup it matched, or why it was skipped"
+    ]
+  },
+  "nightly_review": "After the close, re-score every mark of the day with these rules, list what each setup did, flag any setup under 80% on its last 10 trades (drop to half size, or log only under 70%), and propose new combos only once they reach 85%+ on 15+ trades across 5+ days. The user approves any rule change.",
+  "exit_note": "All out at +10% on every setup beat runners as a whole account: $1,000 -> $20,890, 94% won, worst drop 13% (runners: $12,363-$13,467, worst drop 13-28%). Runners make more per trade but tie the account up and miss the next setup.",
+  "backtest": {
+    "account": "$1,000, 50% of the account per trade, one at a time",
+    "all_days_nov3_30": "$1,000 -> $20,890 · 87 trades · 82 won (94%) · worst trade -26% · worst drop 13%",
+    "nov19_30": "$1,000 -> $2,994 · 33 trades · 32 won (97%) · worst drop 11%"
+  },
+  "exit_note_dec14": "Dec 14 (user: '2 contracts ratchet'): every setup exits on the ratchet like the SPY Public bot: -25% stop until +10%, then the stop locks +5% and steps up 5 behind each new 5% high; out at 30 min if never +10%, 120 min max, 3:25 close. Nov 3-Dec 11 from $1,120 at 3 contracts: +6.6%/trade vs +5.2%, $6,029 vs $5,315, worst drop 5%.",
+  "setups_note_dec15": "Dec 15: two put-pane setups added live at 1 contract each (size.max_contracts) until they prove out; turn off in settings.js DISABLED.",
+  "exit_note_dec15": "Dec 15 (user: 'Plenty of stuff has run farther'): -50% stop, trail armed at +20% (stop steps 5 behind each new 5% high), all contracts, out at 30 min if never +20%. The 30 live SPY Robinhood entries Dec 1-14 on the saved bars, per contract: this +$302 (23 of 30; +$122 first half, +$206 second); +10% all out +$85; the old ratchet (arm +10, -25%) -$25. Most entries dipped past -25% before running: 24 of 30 reached +20% within 30 min.",
+  "exit_note_dec16": "Swing Break (swing_call, swing_put): -50% stop until +10%; at +10% the stop jumps to +5%, then stays 5 under each new 5% high; every contract rides it (no half sale, no resting +10% sell); out at 30 min if never +10%; 120 min max or the 3:25 PM close. Strike 1 ITM. Window 12:00-3:00 PM (every other setup still 9:45 AM - 1:00 PM).",
+  "merge_note_dec16": "Dec 16 close (user: \"combine all to Robinhood so it can trade all of it. All the setups ... tilt the setups and let some have a +10% TP\"): SPY Public's setups now trade here on the 1-OTM contract with Robinhood's real bars; SPY Public runs on paper only. Up to 2 trades open at once (VIBE_MAX_OPEN=2), each sized at 50% of the account, never the same contract. Ran-hard setups (rs_*, dot_put_ranhard_fg_pub) bank +10%; trend setups trail. The Robinhood setups' own exits (trail armed at +20%) and Swing Break's are unchanged.",
+  "exit_note_dec16_floor": "Dec 16 night (user approved): every setup: 1 contract = all rests a +10% sell; 2+ contracts = half (rounded up) rests a +10% sell and the rest rides the trail. -50% stop until the bid is +7%, then the stop moves to the fill (break-even floor); once +10% (or the half sells) +5% locks and trails 5 under each new 5% high; out at 30 min if never +7%; 120 min max; 3:25 PM close."
+}
