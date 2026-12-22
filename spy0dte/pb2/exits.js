@@ -135,6 +135,108 @@ function currentStopPct(state) {
   return Number(stop.toFixed(6));
 }
 
+// Quote-arm timing guard (Dec 22, 2026 fix).
+// quoteArmLevel[i] = the active stop level that was in force DURING minute i, i.e. the level set by quotes
+// seen before minute i started. Minute keys are minutes after 9:30 ET (the live loop's t.minAfterOpen, and
+// the option bar start minute). Minute i runs from second i*60 to i*60+60.
+function quoteLevelAtMinute(state, minute) {
+  const lv = state.quoteArmLevel;
+  if (!lv || !Number.isFinite(minute)) return null;
+  let best = null;
+  let bestKey = -Infinity;
+  for (const k of Object.keys(lv)) {
+    const kk = Number(k);
+    if (kk <= minute && kk > bestKey && lv[k] != null) {
+      bestKey = kk;
+      best = lv[k];
+    }
+  }
+  return best;
+}
+
+/**
+ * Called once per intra-minute quote poll (even when the quote did not raise anything).
+ * clockMin: the live loop clock minute (minutes after 9:30) during which the poll happens.
+ * barLagMin: how many minutes behind the clock the latest closed option bar is. The live loop runs a few
+ *   seconds after each minute starts and Public's just-closed bar is usually not published yet, so the
+ *   latest closed option bar is the one that started two minutes before the clock minute (lag 2; this
+ *   reproduces all six Dec 21 live exits). Pass 1 if Public ever returns the just-closed bar reliably.
+ * Records, for the NEXT minute, the stop level in force now, and keeps the lowest quote price seen in each
+ * minute (after any quote arming) so the closed-bar check can test prices that came after the arming.
+ */
+function recordQuotePoll(state, clockMin, px, barLagMin = 2) {
+  if (!state || state.closed || !Number.isFinite(clockMin)) return;
+  if (!state.quoteArmLevel) state.quoteArmLevel = {};
+  if (!state.quoteMinuteLow) state.quoteMinuteLow = {};
+  if (Number.isFinite(barLagMin) && barLagMin >= 1) state.barLagMin = barLagMin;
+  state.quoteArmLevel[String(clockMin + 1)] = currentStopPct(state);
+  const keys = Object.keys(state.quoteArmLevel);
+  if (keys.length > 240) {
+    keys.map(Number).sort((a, b) => a - b).slice(0, keys.length - 240).forEach((k) => delete state.quoteArmLevel[String(k)]);
+  }
+  const price = Number(px);
+  const stopNow = currentStopPct(state);
+  const raisedNow = state.quoteGuardStop != null && stopNow > state.quoteGuardStop + 1e-9;
+  if (raisedNow) {
+    // The stop was just raised by this quote: lows earlier in this minute came before the arming. Restart
+    // this minute's post-arming low from the next poll.
+    delete state.quoteMinuteLow[String(clockMin)];
+  }
+  state.quoteGuardStop = stopNow;
+  if (!raisedNow && Number.isFinite(price) && price > 0) {
+    const k = String(clockMin);
+    const prev = state.quoteMinuteLow[k];
+    state.quoteMinuteLow[k] = prev == null ? price : Math.min(prev, price);
+    const lk = Object.keys(state.quoteMinuteLow);
+    if (lk.length > 240) {
+      lk.map(Number).sort((a, b) => a - b).slice(0, lk.length - 240).forEach((kk) => delete state.quoteMinuteLow[String(kk)]);
+    }
+  }
+}
+
+/**
+ * Stop check for a position whose BE / trail was armed (or whose trail was raised) by an intra-minute quote.
+ * Only used when the normal whole-bar-low check would exit and the level in force during the checked bar
+ * was lower than the current stop (i.e. a quote raised the stop during or after that bar).
+ * Returns an exit result, or null to hold.
+ */
+function quoteGuardStopCheck(state, { barMin, close, stopPct }) {
+  const hardStop = -state.sl;
+  const lows = state.quoteMinuteLow || {};
+  const pct = (p) => p / state.entryPx - 1.0;
+  const exitAt = (level, why) => {
+    const stopPx = Math.max(0.01, Number((state.entryPx * (1.0 + level)).toFixed(2)));
+    if (state.trailArmed) {
+      return finalize(state, "EXIT_TRAIL", `Fluid trail hit at ${(level * 100).toFixed(1)}% (HWM +${(state.highWaterPct * 100).toFixed(1)}%, quote-armed; ${why})`, stopPx, level);
+    }
+    return finalize(state, "EXIT_BE", `Delayed BE floor hit at ${(level * 100).toFixed(1)}% (HWM +${(state.highWaterPct * 100).toFixed(1)}%, quote-armed; ${why})`, stopPx, level);
+  };
+
+  // Minutes whose quotes are known to have happened after this bar closed: from the bar end up to the
+  // latest minute that has a recorded quote. The processing clock is about barMin + lag.
+  const seen = Object.keys(lows).map(Number);
+  const lastMin = seen.length ? Math.max(...seen) : -Infinity;
+  if (lastMin >= barMin + 1) {
+    for (let m = barMin + 1; m <= lastMin; m++) {
+      const q = lows[String(m)];
+      if (q == null) continue;
+      // Level in force at the END of minute m (after its polls). Recorded post-arming lows in minute m all
+      // came after the latest stop raise in that minute, so this is the level they were exposed to.
+      const lvlThen = state.quoteArmLevel[String(m + 1)] != null ? state.quoteArmLevel[String(m + 1)] : quoteLevelAtMinute(state, m);
+      if (lvlThen == null || lvlThen <= hardStop) continue; // nothing armed by quotes yet in that minute
+      if (pct(q) <= lvlThen) return exitAt(lvlThen, `post-arming quote low ${q} in minute ${m}`);
+    }
+    return null;
+  }
+
+  // No quotes after the bar: fall back to the bar close, and only if the bar was entirely after the arming.
+  const lvlAtBarStart = quoteLevelAtMinute(state, barMin);
+  if (lvlAtBarStart != null && lvlAtBarStart >= stopPct - 1e-9 && pct(close) <= stopPct) {
+    return exitAt(stopPct, "bar close after arming");
+  }
+  return null;
+}
+
 function pushClosedOptionBar(state, bar) {
   const nb = normalizeBar(bar);
   if (!nb) return state.optBars;
@@ -199,7 +301,33 @@ function stepExit(state, bar, cfg = CONFIG) {
   const lowPct = low / state.entryPx - 1.0;
   const highPct = high / state.entryPx - 1.0;
 
-  if (lowPct <= stopPct) {
+  // The -50% hard stop keeps its old whole-bar-low behavior even after a quote arming.
+  if (lowPct <= stopPct && stopPct > -state.sl && lowPct > -state.sl && state.quoteArmLevel) {
+    // A quote armed BE / trail (or raised the trail). Do not trigger the new stop from a bar low that may
+    // have happened before the arming: use the stop level that was in force during the checked bar, and
+    // otherwise only prices seen after the bar (quotes), or the bar close if the bar is fully post-arming.
+    const lvlDuringBar = quoteLevelAtMinute(state, barMin);
+    const barFullyAfterArming = lvlDuringBar != null && lvlDuringBar >= stopPct - 1e-9;
+    if (!barFullyAfterArming) {
+      if (lvlDuringBar != null && lvlDuringBar > -state.sl && lowPct <= lvlDuringBar) {
+        // The stop that was already active during this bar was hit by this bar's low (old behavior).
+        const stopPx = Math.max(0.01, Number((state.entryPx * (1.0 + lvlDuringBar)).toFixed(2)));
+        if (lvlDuringBar > 0) {
+          return finalize(state, "EXIT_TRAIL", `Fluid trail hit at ${(lvlDuringBar * 100).toFixed(1)}% (level in force during bar; HWM +${(state.highWaterPct * 100).toFixed(1)}%)`, stopPx, lvlDuringBar);
+        }
+        return finalize(state, "EXIT_BE", `Delayed BE floor hit at 0.0% (level in force during bar; HWM +${(state.highWaterPct * 100).toFixed(1)}%)`, stopPx, lvlDuringBar);
+      }
+      const guarded = quoteGuardStopCheck(state, { barMin, close, stopPct });
+      if (guarded) return guarded;
+      // Hold: the low belongs (or may belong) to price before the quote arming.
+    } else if (lowPct <= stopPct) {
+      const stopPx = Math.max(0.01, Number((state.entryPx * (1.0 + stopPct)).toFixed(2)));
+      if (state.trailArmed) {
+        return finalize(state, "EXIT_TRAIL", `Fluid trail hit at ${(stopPct * 100).toFixed(1)}% (HWM +${(state.highWaterPct * 100).toFixed(1)}%, gb ${(Number(state.gb || 0) * 100).toFixed(1)}%, conv ${Number(state.conv || 0).toFixed(2)})`, stopPx, stopPct);
+      }
+      return finalize(state, "EXIT_BE", `Delayed BE floor hit at 0.0% (HWM +${(state.highWaterPct * 100).toFixed(1)}%)`, stopPx, stopPct);
+    }
+  } else if (lowPct <= stopPct) {
     const stopPx = Math.max(0.01, Number((state.entryPx * (1.0 + stopPct)).toFixed(2)));
     if (state.trailArmed) {
       return finalize(
@@ -266,6 +394,39 @@ function stepExit(state, bar, cfg = CONFIG) {
   };
 }
 
+/**
+ * Intra-minute quote arming (Dec 22, 2026). Raises the high-water mark and arms BE / Fluid Profit Trail
+ * from a live quote price exactly as stepExit does from a bar high, for the time between closed bars.
+ * Never exits, never finalizes, never checks a stop, and never adds the quote to optBars, so a quote
+ * dip cannot sell and conviction is unchanged. The once-a-minute closed-bar stepExit still decides exits.
+ * Returns { raised, armedBE, armedTrail, quotePct }.
+ */
+function armFromQuotePrice(state, px, cfg = CONFIG) {
+  const out = { raised: false, armedBE: false, armedTrail: false, quotePct: null };
+  if (!state || state.closed) return out;
+  const price = Number(px);
+  if (!Number.isFinite(price) || price <= 0 || !(state.entryPx > 0)) return out;
+  const pct = price / state.entryPx - 1.0;
+  out.quotePct = pct;
+  if (!(pct > state.highWaterPct)) return out;
+  state.highWaterPct = pct;
+  out.raised = true;
+  if (!state.beArmed && state.highWaterPct >= state.beArm) {
+    state.beArmed = true;
+    out.armedBE = true;
+  }
+  if (!state.trailArmed && state.highWaterPct >= state.trailArm) {
+    state.trailArmed = true;
+    out.armedTrail = true;
+  }
+  if (state.trailArmed) {
+    ratchetTrail(state, cfg);
+  } else {
+    state.trailFloorPct = currentStopPct(state);
+  }
+  return out;
+}
+
 function finalize(state, decision, reason, exitPx, retPct) {
   state.closed = true;
   state.exitDecision = decision;
@@ -290,4 +451,7 @@ module.exports = {
   fluidGiveback,
   ratchetTrail,
   pushClosedOptionBar,
+  armFromQuotePrice,
+  recordQuotePoll,
+  quoteLevelAtMinute,
 };
