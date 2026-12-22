@@ -20,7 +20,7 @@ const {
 } = require("./flag");
 const { createExitState, currentStopPct, stepExit, computeConviction, fluidGiveback } = require("./exits");
 const { computeChange15m, fetchVixSnapshot } = require("./vix_feed");
-const { PB2Engine, buildOsiSymbol, strikeForMode, roundOptionTick, validQuote, isNyseHoliday } = require("./bot");
+const { PB2Engine, buildOsiSymbol, strikeForMode, roundOptionTick, validQuote, isNyseHoliday, bidCancelCloseBelowMark3pctEnabled } = require("./bot");
 
 let passed = 0;
 let failed = 0;
@@ -784,6 +784,123 @@ async function runAll() {
     const placed = liveEng.events.find((e) => e.event === "bid_placed");
     assert.strictEqual(placed.allocPct, 0.35);
     assert.strictEqual(placed.strikeMode, "atm");
+  });
+
+  await test("today-only 3% close cancel: later weak close cancels, fill wins, other days stay off", async () => {
+    assert.strictEqual(bidCancelCloseBelowMark3pctEnabled("2026-12-22"), true);
+    assert.strictEqual(bidCancelCloseBelowMark3pctEnabled("2026-12-21"), false);
+    assert.strictEqual(bidCancelCloseBelowMark3pctEnabled("2026-12-23"), false);
+
+    const spyBars = [{ open: 600, high: 600.2, low: 599.8, close: 600.1, volume: 1000 }];
+    const cfg = loadConfig({ PB2_LIVE: "0", PB2_ALLOC_PCT: "0.25" });
+
+    async function placeCallBid(day) {
+      const eng = new PB2Engine({ cfg, day, startEquity: 2000 });
+      const sym = buildOsiSymbol(day, "call", 600.1);
+      await eng.onMinuteBar({
+        min: 20,
+        etHHMM: "09:50",
+        spyBars,
+        prevClose: 600,
+        open: 600,
+        rulebookSignals: [{ side: "call", matchedSetups: ["rs_pane_call"], symbol: sym, markPx: 2.00 }],
+      });
+      assert.ok(eng.pendingBid);
+      assert.strictEqual(eng.pendingBid.markPx, 2.00);
+      assert.strictEqual(eng.pendingBid.limitPx, 1.84);
+      return { eng, sym };
+    }
+
+    // Placement minute must not cancel, even if that bar's close is already weak.
+    const sameMin = await placeCallBid("2026-12-22");
+    await sameMin.eng.onMinuteBar({
+      min: 20,
+      etHHMM: "09:50",
+      spyBars,
+      getOptionBar: () => ({ open: 2.00, high: 2.00, low: 1.90, close: 1.90 }),
+    });
+    assert.ok(sameMin.eng.pendingBid, "cancel must wait for a minute strictly after placement");
+
+    // Later close strictly under mark * 0.97, low still above the bid: cancel.
+    const weak = await placeCallBid("2026-12-22");
+    await weak.eng.onMinuteBar({
+      min: 21,
+      etHHMM: "09:51",
+      spyBars,
+      getOptionBar: (sym) => (sym === weak.sym ? { open: 1.98, high: 1.98, low: 1.90, close: 1.93 } : null),
+    });
+    assert.strictEqual(weak.eng.pendingBid, null);
+    assert.strictEqual(weak.eng.position, null);
+    const cancelEv = weak.eng.events.find((e) => e.event === "bid_cancelled");
+    assert.ok(cancelEv);
+    assert.strictEqual(cancelEv.reason, "bid_cancel_close_below_mark_3pct");
+
+    // Close equal to the 3% threshold is not strictly below, so the bid stays.
+    const atThreshold = await placeCallBid("2026-12-22");
+    await atThreshold.eng.onMinuteBar({
+      min: 21,
+      etHHMM: "09:51",
+      spyBars,
+      getOptionBar: () => ({ open: 1.98, high: 1.98, low: 1.90, close: 1.94 }),
+    });
+    assert.ok(atThreshold.eng.pendingBid);
+
+    // Non-positive close does not cancel.
+    const zeroClose = await placeCallBid("2026-12-22");
+    await zeroClose.eng.onMinuteBar({
+      min: 21,
+      etHHMM: "09:51",
+      spyBars,
+      getOptionBar: () => ({ open: 1.98, high: 1.98, low: 1.90, close: 0 }),
+    });
+    assert.ok(zeroClose.eng.pendingBid);
+
+    // Fill check runs first: a bid that trades through on this bar stays filled.
+    const filled = await placeCallBid("2026-12-22");
+    await filled.eng.onMinuteBar({
+      min: 21,
+      etHHMM: "09:51",
+      spyBars,
+      getOptionBar: () => ({ open: 1.95, high: 1.95, low: 1.80, close: 1.90 }),
+    });
+    assert.strictEqual(filled.eng.pendingBid, null);
+    assert.ok(filled.eng.position);
+    assert.strictEqual(filled.eng.position.entryPx, 1.84);
+    assert.ok(!filled.eng.events.some((e) => e.event === "bid_cancelled" && e.reason === "bid_cancel_close_below_mark_3pct"));
+
+    // After Dec 22 the same weak close leaves the resting bid working.
+    const nextDay = await placeCallBid("2026-12-23");
+    await nextDay.eng.onMinuteBar({
+      min: 21,
+      etHHMM: "09:51",
+      spyBars,
+      getOptionBar: () => ({ open: 1.98, high: 1.98, low: 1.90, close: 1.93 }),
+    });
+    assert.ok(nextDay.eng.pendingBid, "rule must be off after 2026-12-22");
+
+    // Live mock: cancel goes through the broker after the fill poll.
+    const broker = new MockBroker();
+    const liveCfg = loadConfig({ PB2_LIVE: "1", PB2_ALLOC_PCT: "0.25" });
+    const liveEng = new PB2Engine({ cfg: liveCfg, broker, day: "2026-12-22", startEquity: 2000 });
+    const liveSym = buildOsiSymbol("2026-12-22", "call", 600.1);
+    await liveEng.onMinuteBar({
+      min: 20,
+      etHHMM: "09:50",
+      spyBars,
+      prevClose: 600,
+      open: 600,
+      rulebookSignals: [{ side: "call", matchedSetups: ["rs_pane_call"], symbol: liveSym, markPx: 2.00 }],
+    });
+    assert.strictEqual(broker.placed.length, 1);
+    await liveEng.onMinuteBar({
+      min: 21,
+      etHHMM: "09:51",
+      spyBars,
+      getOptionBar: () => ({ open: 1.98, high: 1.98, low: 1.90, close: 1.93 }),
+    });
+    assert.strictEqual(broker.cancelled.length, 1);
+    assert.strictEqual(liveEng.pendingBid, null);
+    assert.strictEqual(liveEng.events.find((e) => e.event === "bid_cancelled").reason, "bid_cancel_close_below_mark_3pct");
   });
 
   // 12. Standalone repo self-contained module resolution (zero external dependencies)
