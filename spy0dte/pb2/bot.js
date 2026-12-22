@@ -69,6 +69,13 @@ function sessionFlatEt(day, cfg) {
   return NYSE_EARLY_CLOSE.has(day) ? "12:25" : cfg.FLAT_ET;
 }
 
+/** Today-only resting-bid cancel. Off on every America/New_York date except 2026-12-22. */
+const BID_CANCEL_CLOSE_BELOW_MARK_3PCT_DAY = "2026-12-22";
+
+function bidCancelCloseBelowMark3pctEnabled(day) {
+  return String(day || "") === BID_CANCEL_CLOSE_BELOW_MARK_3PCT_DAY;
+}
+
 function validQuote(q) {
   if (!q) return null;
   const bid = Number(q.bid);
@@ -657,6 +664,23 @@ class PB2Engine {
       }
     }
 
+    // 2b. Today-only: after the fill check, cancel a still-pending bid if a later
+    // closed 1-minute bar of that contract closed more than 3% under the placement mark.
+    if (
+      bidCancelCloseBelowMark3pctEnabled(this.day) &&
+      this.pendingBid &&
+      !this.position &&
+      min > this.pendingBid.placedMin
+    ) {
+      const b = this.pendingBid;
+      const optBar = ctx.getOptionBar ? ctx.getOptionBar(b.symbol, min) : null;
+      const close = optBar ? Number(optBar.close) : NaN;
+      const markPx = Number(b.markPx);
+      if (close > 0 && Number.isFinite(markPx) && close < markPx * (1 - 0.03)) {
+        await this.cancelPendingBid("bid_cancel_close_below_mark_3pct");
+      }
+    }
+
     // 3. Manage open position with Delayed BE + Fluid Profit Trail
     if (this.position && this.position.entryMin < min) {
       if (this.exitOrder && this.cfg.LIVE) {
@@ -1154,6 +1178,7 @@ module.exports = {
   isNyseHoliday,
   isWeekend,
   sessionFlatMin,
+  bidCancelCloseBelowMark3pctEnabled,
   writeDailyArtifacts,
   loadSavedState,
 };
