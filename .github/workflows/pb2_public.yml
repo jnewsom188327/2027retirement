@@ -5,13 +5,6 @@ name: SPY 0DTE PB2 Bot (Public.com)
 # Scheduled runs only trade live if repo variable PB2_PUBLIC_LIVE == "1".
 # Manual runs default to mode=check and live=false.
 on:
-  schedule:
-    - cron: "20 13 * * 1-5"   # 9:20 AM ET (EDT)
-    - cron: "20 14 * * 1-5"   # 9:20 AM ET (EST)
-    - cron: "3 14 * * 1-5"    # Backup start 9:03 AM EST
-    - cron: "11 14 * * 1-5"   # Backup start 9:11 AM EST
-    - cron: "3 13 * * 1-5"    # Backup start 9:03 AM EDT
-    - cron: "11 13 * * 1-5"   # Backup start 9:11 AM EDT
   workflow_dispatch:
     inputs:
       mode:
