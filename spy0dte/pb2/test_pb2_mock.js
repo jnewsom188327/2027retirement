@@ -20,7 +20,7 @@ const {
 } = require("./flag");
 const { createExitState, currentStopPct, stepExit, computeConviction, fluidGiveback } = require("./exits");
 const { computeChange15m, fetchVixSnapshot } = require("./vix_feed");
-const { PB2Engine, buildOsiSymbol, strikeForMode, roundOptionTick, validQuote, isNyseHoliday, bidCancelCloseBelowMark3pctEnabled } = require("./bot");
+const { PB2Engine, buildOsiSymbol, strikeForMode, roundOptionTick, validQuote, isNyseHoliday, bidCancelCloseBelowMark3pctEnabled, quoteArmPrice } = require("./bot");
 
 let passed = 0;
 let failed = 0;
@@ -924,6 +924,137 @@ async function runAll() {
     assert.strictEqual(rb.setups.length, 38);
     assert.strictEqual(typeof vLive.LiveDay, "function");
     assert.strictEqual(typeof vRead.readingsFor, "function");
+  });
+
+  // Quote arming (Dec 22): intra-minute live quote raises HWM and arms BE / trail, never sells.
+  function openMockPosition(entryPx, { live = false, broker = null } = {}) {
+    const cfg = loadConfig(live ? { PB2_LIVE: "1" } : {});
+    const eng = new PB2Engine({ cfg, broker, day: "2026-12-21", startEquity: 600 });
+    eng.pendingBid = { orderId: "MOCK-BUY", symbol: "SPY261221P00729000", side: "put", source: "pause_go_flag", setup: "pause_go_flag", qty: 1, limitPx: entryPx, markPx: entryPx, placedMin: 27, waitMin: 15 };
+    eng.openPositionFromFill(entryPx, 27, 1);
+    return eng;
+  }
+
+  await test("quote spike to +19% arms the trail even if the later closed bar close is only +11%", async () => {
+    const eng = openMockPosition(1.42);
+    const pos = eng.position;
+    const barsBefore = pos.optBars.length;
+    // Intra-minute quote: last trade 1.69 = +19.0%
+    const r = eng.onIntraMinuteQuote({ bid: 1.66, ask: 1.70, last: 1.69 }, { min: 33, etHHMM: "10:03" });
+    assert.ok(r && r.raised);
+    assert.strictEqual(pos.trailArmed, true);
+    assert.strictEqual(pos.beArmed, true);
+    assert.ok(Math.abs(pos.highWaterPct - (1.69 / 1.42 - 1)) < 1e-9);
+    assert.strictEqual(pos.optBars.length, barsBefore, "quote must not be pushed into optBars");
+    assert.strictEqual(pos.closed, false);
+    const ev = eng.events.find((e) => e.event === "quote_arm_hwm");
+    assert.ok(ev && ev.bid === 1.66 && ev.ask === 1.7 && ev.last === 1.69 && ev.source === "last");
+    // Quote fades back; must not lower HWM or exit
+    eng.onIntraMinuteQuote({ bid: 1.55, ask: 1.58, last: 1.57 }, { min: 33 });
+    assert.ok(Math.abs(pos.highWaterPct - (1.69 / 1.42 - 1)) < 1e-9);
+    assert.strictEqual(eng.position, pos);
+    // Next closed bar: close 1.58 = +11.27% (what live logged as HWM), and its low 1.50 is under the
+    // trail floor armed from the quote, so the closed-bar logic exits on the trail at about +14%.
+    await eng.onMinuteBar({ min: 34, etHHMM: "10:04", spyBars: [], getOptionBar: () => ({ open: 1.5, high: 1.58, low: 1.5, close: 1.58 }) });
+    assert.strictEqual(eng.position, null);
+    const t = eng.trades[eng.trades.length - 1];
+    assert.strictEqual(t.decision, "EXIT_TRAIL");
+    assert.ok(t.retPct > 10, `ret ${t.retPct}`);
+    assert.ok(Math.abs(t.highWaterPct - 19.01) < 0.01, `hwm ${t.highWaterPct}`);
+
+    // Same spike, but the next closed bar stays above the trail floor: position stays open with trail armed.
+    const hold = openMockPosition(1.42);
+    hold.onIntraMinuteQuote({ bid: 1.66, ask: 1.70, last: 1.69 }, { min: 33 });
+    await hold.onMinuteBar({ min: 34, etHHMM: "10:04", spyBars: [], getOptionBar: () => ({ open: 1.64, high: 1.66, low: 1.63, close: 1.65 }) });
+    assert.ok(hold.position && hold.position.trailArmed && hold.position.trailFloorPct > 0.10);
+
+    // Control: same bars without the quote spike -> live-like BE exit near 0
+    const ctl = openMockPosition(1.42);
+    await ctl.onMinuteBar({ min: 34, etHHMM: "10:04", spyBars: [], getOptionBar: () => ({ open: 1.5, high: 1.58, low: 1.5, close: 1.58 }) });
+    assert.strictEqual(ctl.position.trailArmed, false);
+    assert.strictEqual(ctl.position.beArmed, true);
+  });
+
+  await test("quote dip does not trigger an exit, and a working exit order skips quote arming", async () => {
+    const broker = new MockBroker();
+    const eng = openMockPosition(1.42, { live: true, broker });
+    const pos = eng.position;
+    for (const q of [{ bid: 0.70, ask: 0.72, last: 0.71 }, { bid: 0.60, ask: 0.62, last: 0.60 }, { bid: 1.0, ask: 1.02, last: 1.01 }]) {
+      eng.onIntraMinuteQuote(q, { min: 30 });
+    }
+    assert.strictEqual(eng.position, pos);
+    assert.strictEqual(pos.closed, false);
+    assert.strictEqual(broker.placed.length, 0, "no sell order from a quote dip");
+    assert.strictEqual(pos.highWaterPct, 0);
+    assert.strictEqual(pos.beArmed, false);
+    // +12% quote arms BE only
+    eng.onIntraMinuteQuote({ bid: 1.58, ask: 1.60, last: 1.59 }, { min: 31 });
+    assert.strictEqual(pos.beArmed, true);
+    assert.strictEqual(pos.trailArmed, false);
+    // exit order working -> ignored
+    eng.exitOrder = { orderId: "X", limitPx: 1.4, placedMin: 32 };
+    eng.onIntraMinuteQuote({ bid: 1.66, ask: 1.70, last: 1.69 }, { min: 32 });
+    assert.strictEqual(pos.trailArmed, false);
+    eng.exitOrder = null;
+    // invalid / crossed quote ignored
+    eng.onIntraMinuteQuote({ bid: 1.80, ask: 1.70, last: 1.75 }, { min: 32 });
+    assert.strictEqual(pos.trailArmed, false);
+    // last trade preferred; mid fallback when no last
+    assert.strictEqual(quoteArmPrice({ bid: 1.5, ask: 1.54, last: 1.53 }).source, "last");
+    assert.strictEqual(quoteArmPrice({ bid: 1.5, ask: 1.54 }).source, "mid");
+    // stale last far above the market ignored
+    assert.strictEqual(quoteArmPrice({ bid: 1.0, ask: 1.02, last: 1.69 }).source, "mid");
+  });
+
+  // Timing fix (Dec 22): after a quote arms BE / trail mid-minute, a low from before the arming must not
+  // trigger the new stop. Replay model: clock minute c steps option bar c-2.
+  await test("quote arms BE mid-minute: the same minute earlier low below breakeven does not exit", async () => {
+    // #2 732C shape, fill 1.04. Polls in clock minute 77 (10:47): earlier quotes ~1.00-1.10, BE armed at :55 by 1.17.
+    const eng = openMockPosition(1.04);
+    const pos = eng.position;
+    for (const px of [1.07, 1.08, 1.1, 1.12]) eng.onIntraMinuteQuote({ bid: px - 0.01, ask: px + 0.01, last: px }, { min: 77 });
+    eng.onIntraMinuteQuote({ bid: 1.16, ask: 1.18, last: 1.17 }, { min: 77 });
+    assert.strictEqual(pos.beArmed, true);
+    assert.strictEqual(pos.trailArmed, false);
+    // Clock 10:48 steps the 10:46 bar, whose low 0.95 (-8.7%) is from before the arming.
+    await eng.onMinuteBar({ min: 76, etHHMM: "10:48", spyBars: [], getOptionBar: () => ({ open: 1.08, high: 1.02, low: 0.95, close: 1.02 }) });
+    assert.ok(eng.position === pos && !pos.closed, "must not exit on the pre-arming 10:46 low");
+    // Clock 10:49 steps the 10:47 bar (the minute that was forming at arming). Its low 1.00 came at ~10:47:00,
+    // before the 10:47:55 arming. Post-arming polls in 10:48 stayed >= 1.16.
+    for (const px of [1.19, 1.17, 1.28, 1.29]) eng.onIntraMinuteQuote({ bid: px - 0.01, ask: px + 0.01, last: px }, { min: 78 });
+    await eng.onMinuteBar({ min: 77, etHHMM: "10:49", spyBars: [], getOptionBar: () => ({ open: 1.0, high: 1.22, low: 1.0, close: 1.22 }) });
+    assert.ok(eng.position === pos && !pos.closed, "must not exit on the forming minute earlier low of 1.00");
+
+    // Same setup, but a post-arming quote really trades at/below breakeven afterwards: BE exit is allowed.
+    const hit = openMockPosition(1.04);
+    hit.onIntraMinuteQuote({ bid: 1.16, ask: 1.18, last: 1.17 }, { min: 77 });
+    hit.onIntraMinuteQuote({ bid: 1.02, ask: 1.04, last: 1.03 }, { min: 78 });
+    await hit.onMinuteBar({ min: 76, etHHMM: "10:48", spyBars: [], getOptionBar: () => ({ open: 1.08, high: 1.02, low: 0.95, close: 1.02 }) });
+    assert.strictEqual(hit.position, null);
+    assert.strictEqual(hit.trades[hit.trades.length - 1].decision, "EXIT_BE");
+  });
+
+  await test("quote-armed guard keeps the -50% hard stop and leaves unarmed trades unchanged", async () => {
+    // Never armed: bar low through -50% still exits SL.
+    const sl = openMockPosition(1.42);
+    sl.onIntraMinuteQuote({ bid: 1.3, ask: 1.32, last: 1.31 }, { min: 30 });
+    await sl.onMinuteBar({ min: 29, etHHMM: "10:00", spyBars: [], getOptionBar: () => ({ open: 1.0, high: 1.0, low: 0.7, close: 0.7 }) });
+    assert.strictEqual(sl.position, null);
+    assert.strictEqual(sl.trades[sl.trades.length - 1].decision, "EXIT_SL");
+
+    // Armed by a quote, then a crash bar low through -50%: still exits.
+    const crash = openMockPosition(1.42);
+    crash.onIntraMinuteQuote({ bid: 1.66, ask: 1.7, last: 1.69 }, { min: 33 });
+    assert.strictEqual(crash.position.trailArmed, true);
+    await crash.onMinuteBar({ min: 31, etHHMM: "10:03", spyBars: [], getOptionBar: () => ({ open: 1.0, high: 1.0, low: 0.6, close: 0.65 }) });
+    assert.strictEqual(crash.position, null);
+
+    // No intra-minute polls at all (guard never recorded): closed-bar behavior is the old one.
+    const plain = openMockPosition(1.04);
+    plain.position.beArmed = true;
+    await plain.onMinuteBar({ min: 77, etHHMM: "10:49", spyBars: [], getOptionBar: () => ({ open: 1.0, high: 1.22, low: 1.0, close: 1.22 }) });
+    assert.strictEqual(plain.position, null);
+    assert.strictEqual(plain.trades[plain.trades.length - 1].decision, "EXIT_BE");
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed`);

@@ -5,7 +5,7 @@ const path = require("path");
 const { loadConfig, effectiveAllocPct } = require("./config");
 const { emaSeries, evaluateReversalFilters, isOptionSweetSpot } = require("./filters");
 const { computeSpyIndicators, detectPauseGoFlagAtBar } = require("./flag");
-const { createExitState, stepExit, pushClosedOptionBar } = require("./exits");
+const { createExitState, stepExit, pushClosedOptionBar, armFromQuotePrice, currentStopPct, recordQuotePoll } = require("./exits");
 const { fetchVixSnapshot } = require("./vix_feed");
 
 const NYSE_HOLIDAYS = new Set([
@@ -88,6 +88,38 @@ function validQuote(q) {
   const mid = bidOk && askOk ? (bid + ask) / 2 : bidOk ? bid : askOk ? ask : Number.isFinite(last) && last > 0 ? last : null;
   if (!(mid > 0)) return null;
   return { bid: bidOk ? bid : mid, ask: askOk ? ask : mid, last: Number.isFinite(last) && last > 0 ? last : mid, mid };
+}
+
+/**
+ * Price used to arm BE / trail from a live option quote (intra-minute).
+ * Prefers the last trade (closest to the candle high). Falls back to the mid only when no last trade
+ * is present. The bid is logged but not used for arming. Returns null for an invalid/crossed/too-wide quote.
+ */
+function quoteArmPrice(q) {
+  if (!q) return null;
+  const num = (x) => {
+    if (x === undefined || x === null || x === "") return null;
+    const n = Number(x);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  };
+  const bid = num(q.bid);
+  const ask = num(q.ask);
+  const last = num(q.last ?? q.lastPrice);
+  if (bid != null && ask != null && ask < bid) return null;
+  if (bid != null && ask != null && ask - bid > Math.max(0.5, bid * 0.5)) return null;
+  // A last trade far outside the current market is treated as stale and ignored.
+  const lastOk = last != null && !((ask != null && last > ask * 1.25) || (bid != null && last < bid * 0.75));
+  let px = null;
+  let source = null;
+  if (lastOk) {
+    px = last;
+    source = "last";
+  } else if (bid != null && ask != null) {
+    px = (bid + ask) / 2;
+    source = "mid";
+  }
+  if (!(px > 0)) return null;
+  return { px, source, bid, ask, last };
 }
 
 function publicBarToOhlc(b) {
@@ -580,6 +612,48 @@ class PB2Engine {
     }
 
     return { positions: spyPos.length, orders: spyOrd.length };
+  }
+
+  /**
+   * Loop wake inside the same clock minute: use the live option quote only to raise the high-water
+   * mark and arm BE / trail. Never sells, never finalizes. Skipped while an exit order is working.
+   */
+  onIntraMinuteQuote(rawQuote, { min = null, etHHMM = null } = {}) {
+    const pos = this.position;
+    if (!pos || pos.closed) return null;
+    if (this.exitOrder) return null;
+    const qa = quoteArmPrice(rawQuote);
+    if (!qa) return null;
+    const before = { hwm: pos.highWaterPct, be: pos.beArmed, trail: pos.trailArmed, stop: currentStopPct(pos) };
+    const res = armFromQuotePrice(pos, qa.px, this.cfg);
+    // Timing guard: remember the stop level in force during this clock minute and the lowest quote seen
+    // in it, so the closed-bar stop check never fires a quote-armed stop on a low from before the arming.
+    if (Number.isFinite(min) && (pos.beArmed || pos.trailArmed || pos.quoteArmLevel)) {
+      recordQuotePoll(pos, min, qa.px, this.cfg.QUOTE_ARM_BAR_LAG_MIN);
+      if (res.raised) res.stopRaised = currentStopPct(pos) > before.stop + 1e-9;
+    }
+    if (res.raised) {
+      this.emit("quote_arm_hwm", {
+        symbol: pos.symbol,
+        min,
+        etHHMM,
+        entryPx: pos.entryPx,
+        px: qa.px,
+        source: qa.source,
+        bid: qa.bid,
+        ask: qa.ask,
+        last: qa.last,
+        quotePct: Number((res.quotePct * 100).toFixed(2)),
+        highWaterPctBefore: Number((before.hwm * 100).toFixed(2)),
+        highWaterPct: Number((pos.highWaterPct * 100).toFixed(2)),
+        beArmed: pos.beArmed,
+        trailArmed: pos.trailArmed,
+        armedBE: res.armedBE,
+        armedTrail: res.armedTrail,
+        stopPct: currentStopPct(pos),
+      });
+    }
+    return res;
   }
 
   /**
@@ -1153,6 +1227,27 @@ async function runCli() {
       } catch (err) {
         engine.emit("loop_error", { err: String(err.message || err) });
       }
+    } else if (
+      api &&
+      engine.position &&
+      !engine.position.closed &&
+      !engine.exitOrder &&
+      t.minAfterOpen >= 0 &&
+      t.minAfterOpen === lastProcessedMin
+    ) {
+      // Intra-minute wake: poll the open position's quote to arm BE / trail from spikes the
+      // closed 1-minute bar may not carry into the high-water mark. Arming only; never sells.
+      try {
+        const sym = engine.position.symbol;
+        const qmap = await api.quotes([sym], "OPTION");
+        const before = engine.events.length;
+        engine.onIntraMinuteQuote(qmap && qmap[sym], { min: t.minAfterOpen, etHHMM: t.hhmm });
+        if (engine.events.length !== before && engine.events[engine.events.length - 1].event === "quote_arm_hwm") {
+          writeDailyArtifacts(engine, cfg.STATE_DIR);
+        }
+      } catch (err) {
+        engine.emit("quote_arm_error", { err: String(err.message || err) });
+      }
     }
     await sleep(cfg.POLL_MS);
   }
@@ -1179,6 +1274,7 @@ module.exports = {
   isWeekend,
   sessionFlatMin,
   bidCancelCloseBelowMark3pctEnabled,
+  quoteArmPrice,
   writeDailyArtifacts,
   loadSavedState,
 };
